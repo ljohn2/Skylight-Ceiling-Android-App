@@ -61,8 +61,8 @@ enum class ThemeMode(val wireValue: String, val label: String) {
 }
 
 enum class ProjectionMode(val wireValue: String, val label: String) {
-    MAP("map", "Map (Flat Ground)"),
-    SKY("sky", "Sky (Look-Up Dome)");
+    MAP("map", "Flat Map"),
+    SKY("sky", "Sky Dome");
 
     companion object {
         fun fromWire(value: String?): ProjectionMode =
@@ -73,7 +73,7 @@ enum class ProjectionMode(val wireValue: String, val label: String) {
 enum class LabelDensity(val wireValue: String, val label: String) {
     ALL("all", "All"),
     NEAREST_N("nearestN", "Nearest N"),
-    NEAREST_ONLY("nearestOnly", "Nearest Only");
+    NEAREST_ONLY("nearestOnly", "Closest Only");
 
     companion object {
         fun fromWire(value: String?): LabelDensity =
@@ -82,7 +82,7 @@ enum class LabelDensity(val wireValue: String, val label: String) {
 }
 
 enum class NameDisplay(val wireValue: String, val label: String) {
-    FLIGHT("flight", "Flight Callsign"),
+    FLIGHT("flight", "Flight Number"),
     AIRLINE("airline", "Airline Name");
 
     companion object {
@@ -93,7 +93,7 @@ enum class NameDisplay(val wireValue: String, val label: String) {
 
 enum class LocationDisplay(val wireValue: String, val label: String) {
     NAME("name", "City Name"),
-    IATA("iata", "IATA Code");
+    IATA("iata", "Airport Code");
 
     companion object {
         fun fromWire(value: String?): LocationDisplay =
@@ -102,8 +102,8 @@ enum class LocationDisplay(val wireValue: String, val label: String) {
 }
 
 enum class DataSourceType(val wireValue: String, val label: String) {
-    RADIO("radio", "Local Radio (dump1090)"),
-    API("api", "Public API");
+    RADIO("radio", "Local Radio"),
+    API("api", "Online Feed");
 
     companion object {
         fun fromWire(value: String?): DataSourceType =
@@ -246,12 +246,107 @@ data class SkylightConfig(
     val showRouteDetail: Boolean = true
 )
 
+data class UrlPreset(
+    val label: String,
+    val url: String,
+    val description: String? = null,
+    val badge: String? = null,
+    val group: String? = null
+)
+
+enum class RadioPresetTarget {
+    PI_SERVER,
+    PHONE_DIRECT
+}
+
 object AggregatorPresets {
-    val ALL = listOf(
-        "adsb.fi" to "https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{r}",
-        "adsb.lol" to "https://api.adsb.lol/v2/point/{lat}/{lon}/{r}",
-        "airplanes.live" to "https://api.airplanes.live/v2/point/{lat}/{lon}/{r}"
+    val PRESETS: List<UrlPreset> = listOf(
+        UrlPreset(
+            label = "adsb.fi",
+            url = "https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{r}",
+            description = "Default free community flight feed with broad global coverage.",
+            badge = "DEFAULT",
+            group = "DEFAULT (SKYLIGHT)"
+        ),
+        UrlPreset(
+            label = "adsb.lol",
+            url = "https://api.adsb.lol/v2/point/{lat}/{lon}/{r}",
+            description = "Reliable backup community feed if adsb.fi is busy.",
+            group = "OTHER FEEDS"
+        ),
+        UrlPreset(
+            label = "airplanes.live",
+            url = "https://api.airplanes.live/v2/point/{lat}/{lon}/{r}",
+            description = "Unfiltered volunteer flight network with fast regional updates.",
+            group = "OTHER FEEDS"
+        ),
+        UrlPreset(
+            label = "adsb.one",
+            url = "https://api.adsb.one/v2/point/{lat}/{lon}/{r}",
+            description = "Open community flight network with standard radius lookup.",
+            group = "OTHER FEEDS"
+        )
     )
+}
+
+object RadioUrlPresets {
+    /**
+     * Builds local ADS-B decoder (dump1090 / readsb / tar1090 / SkyAware) aircraft.json presets
+     * with dump1090 always surfaced first as the context-aware default.
+     */
+    fun forContext(
+        host: String,
+        target: RadioPresetTarget
+    ): List<UrlPreset> {
+        val cleanHost = host.trim().ifBlank { "skylight.local" }
+        val piLocalhost = UrlPreset(
+            label = "dump1090 (Same Pi)",
+            url = "http://localhost:8080/data/aircraft.json",
+            description = if (target == RadioPresetTarget.PI_SERVER) {
+                "Recommended when Skylight and dump1090 run on the same Raspberry Pi."
+            } else {
+                "Only works from your phone if port 8080 is forwarded locally."
+            },
+            badge = if (target == RadioPresetTarget.PI_SERVER) "DEFAULT" else null,
+            group = if (target == RadioPresetTarget.PI_SERVER) "DEFAULT (SKYLIGHT)" else "OTHER DECODERS"
+        )
+        val lanDump1090 = UrlPreset(
+            label = "dump1090 (Wi-Fi :8080)",
+            url = "http://$cleanHost:8080/data/aircraft.json",
+            description = if (target == RadioPresetTarget.PHONE_DIRECT) {
+                "Standard dump1090 feed on your Pi, accessed over Wi-Fi."
+            } else {
+                "Use when dump1090 runs on a different device on your Wi-Fi network."
+            },
+            badge = if (target == RadioPresetTarget.PHONE_DIRECT) "DEFAULT" else null,
+            group = if (target == RadioPresetTarget.PHONE_DIRECT) "DEFAULT (SKYLIGHT)" else "OTHER DECODERS"
+        )
+        val otherDecoders = listOf(
+            UrlPreset(
+                label = "tar1090 / readsb",
+                url = "http://$cleanHost/tar1090/data/aircraft.json",
+                description = "For Pis running tar1090, adsb.im, or ultrafeeder on port 80.",
+                group = "OTHER DECODERS"
+            ),
+            UrlPreset(
+                label = "SkyAware (Port 80)",
+                url = "http://$cleanHost/skyaware/data/aircraft.json",
+                description = "For FlightAware PiAware setups serving SkyAware on port 80.",
+                group = "OTHER DECODERS"
+            ),
+            UrlPreset(
+                label = "SkyAware (Port 8080)",
+                url = "http://$cleanHost:8080/skyaware/data/aircraft.json",
+                description = "For FlightAware PiAware setups serving SkyAware on port 8080.",
+                group = "OTHER DECODERS"
+            )
+        )
+
+        return when (target) {
+            RadioPresetTarget.PI_SERVER -> listOf(piLocalhost, lanDump1090) + otherDecoders
+            RadioPresetTarget.PHONE_DIRECT -> listOf(lanDump1090, piLocalhost) + otherDecoders
+        }
+    }
 }
 
 object AirportsCatalog {

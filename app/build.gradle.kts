@@ -10,7 +10,7 @@ android {
     defaultConfig {
         applicationId = "com.aistudio.skylight.rpkxqm"
         minSdk = 24
-        targetSdk = 37
+        targetSdk = 36
         versionCode = 14
         versionName = "14.0"
     }
@@ -71,9 +71,9 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)
     implementation(libs.androidx.ui.graphics)
-    implementation(libs.androidx.ui.tooling.preview)
+    // implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
     implementation(libs.androidx.material.icons.core)
 
-    debugImplementation(libs.androidx.ui.tooling)
+    // debugImplementation(libs.androidx.ui.tooling)
 }

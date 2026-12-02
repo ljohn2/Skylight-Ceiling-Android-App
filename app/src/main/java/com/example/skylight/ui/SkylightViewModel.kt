@@ -2,17 +2,23 @@ package com.example.skylight.ui
 
 import android.app.Application
 import android.content.Context
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.skylight.data.PiControlClient
 import com.example.skylight.data.RadioDebugClient
 import com.example.skylight.data.RadioFetchResult
+import com.example.skylight.data.SatelliteCatalogCache
+import com.example.skylight.data.SatelliteTrackerClient
 import com.example.skylight.model.AirportsCatalog
 import com.example.skylight.model.DataSourceType
 import com.example.skylight.model.LocationProfile
 import com.example.skylight.model.PiSourceStatus
+import com.example.skylight.model.RadioAircraft
 import com.example.skylight.model.RadioDebugSnapshot
 import com.example.skylight.model.SkylightConfig
+import com.example.skylight.model.TrailPoint
+import com.example.skylight.util.SkyPoint
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +27,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URI
+import java.util.Locale
 import kotlin.math.abs
 
 enum class AppScreen {
@@ -47,6 +57,7 @@ data class SkylightControlUiState(
     val isSyncing: Boolean = false,
     val status: PiSourceStatus = PiSourceStatus(),
     val config: SkylightConfig = SkylightConfig(),
+    val piConnectionMessage: String? = null,
     val feedbackMessage: String? = null,
     val debugMode: DebugSourceMode = DebugSourceMode.RADIO_DUMP,
     val radioUrl: String = RadioDebugClient.DEFAULT_RADIO_URL,
@@ -54,7 +65,7 @@ data class SkylightControlUiState(
     val radioAutoRefresh: Boolean = false,
     val radioSnapshot: RadioDebugSnapshot? = null,
     val radioError: String? = null,
-    val webFeedUrl: String = "https://opendata.adsb.fi/api/v3/lat/37.6213/lon/-122.3790/dist/25",
+    val webFeedUrl: String = "https://opendata.adsb.fi/api/v3/lat/37.6213/lon/-122.3790/dist/22",
     val webFeedLoading: Boolean = false,
     val webFeedAutoRefresh: Boolean = false,
     val webFeedSnapshot: RadioDebugSnapshot? = null,
@@ -64,7 +75,11 @@ data class SkylightControlUiState(
     val radarError: String? = null,
     val radarZoomMiles: Double = 25.0,
     val selectedAircraftHex: String? = null,
-    val radarPolling: Boolean = true
+    val radarPolling: Boolean = true,
+    val isRadarFullScreen: Boolean = false,
+    val aircraftTrails: Map<String, List<TrailPoint>> = emptyMap(),
+    val satellites: List<SkyPoint> = emptyList(),
+    val skyTimestampMillis: Long = System.currentTimeMillis()
 )
 
 class SkylightViewModel(
@@ -73,8 +88,28 @@ class SkylightViewModel(
 
     private val client: PiControlClient = PiControlClient()
     private val radioClient: RadioDebugClient = RadioDebugClient()
+    private val satelliteClient: SatelliteTrackerClient = SatelliteTrackerClient()
+    private var satelliteCache: SatelliteCatalogCache = SatelliteCatalogCache()
+    private var satelliteFetchJob: Job? = null
+    private var statusPollingJob: Job? = null
     private var radioJob: Job? = null
     private var webFeedJob: Job? = null
+    private var liveRadarJob: Job? = null
+    private var patchConfigJob: Job? = null
+    private var syncPiJob: Job? = null
+    private var activeSyncUrl: String? = null
+    private var syncGeneration: Long = 0L
+    private var feedbackJob: Job? = null
+    private var configRevision: Long = 0L
+    private var isAppInForeground: Boolean = true
+
+    private val patchConfigMutex = Mutex()
+    private val radioFetchMutex = Mutex()
+    private val webFeedFetchMutex = Mutex()
+    private val radarFetchMutex = Mutex()
+    private val statusFetchMutex = Mutex()
+    private val trailHistory: MutableMap<String, ArrayDeque<TrailPoint>> = LinkedHashMap()
+    private val trailLastSeenMillis: MutableMap<String, Long> = HashMap()
 
     private val prefs = application.getSharedPreferences("skylight_prefs", Context.MODE_PRIVATE)
 
@@ -87,7 +122,43 @@ class SkylightViewModel(
         }
     }
 
-    private val initialConfig = SkylightConfig()
+    private val initialRadioUrl: String = run {
+        val saved = prefs.getString("radio_url", null)?.trim()
+        if (!saved.isNullOrBlank()) {
+            saved
+        } else {
+            RadioDebugClient.deriveRadioUrl(initialPiUrl)
+        }
+    }
+
+    private val initialConfig: SkylightConfig = loadCachedConfig()
+
+    private fun loadCachedConfig(): SkylightConfig {
+        return try {
+            val raw = prefs.getString("cached_config_json", null)
+            if (!raw.isNullOrBlank()) {
+                PiControlClient.parseConfigJson(JSONObject(raw), SkylightConfig())
+            } else {
+                SkylightConfig()
+            }
+        } catch (_: Exception) {
+            SkylightConfig()
+        }
+    }
+
+    private fun persistConfig(cfg: SkylightConfig) {
+        try {
+            prefs.edit {
+                putString("cached_config_json", PiControlClient.configToJson(cfg).toString())
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun clearTrails() {
+        trailHistory.clear()
+        trailLastSeenMillis.clear()
+    }
 
     private fun deriveWebFeedUrl(cfg: SkylightConfig, distMiles: Double = 25.0): String {
         return RadioDebugClient.formatApiUrl(
@@ -98,12 +169,46 @@ class SkylightViewModel(
         )
     }
 
+    /**
+     * Resolves a Pi-local radio URL (e.g., http://localhost:8080/data/aircraft.json)
+     * to a phone-reachable LAN URL by substituting the Pi's host when needed.
+     */
+    private fun resolvePhoneRadioUrl(configRadioUrl: String, piUrl: String): String {
+        val trimmed = configRadioUrl.trim()
+        if (trimmed.isBlank()) return RadioDebugClient.deriveRadioUrl(piUrl)
+        return try {
+            val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                trimmed
+            } else {
+                "http://$trimmed"
+            }
+            val radioUri = URI(withScheme)
+            val host = radioUri.host?.lowercase(Locale.US)
+            if (host == "localhost" || host == "127.0.0.1" || host == "::1") {
+                val piNormalized = client.normalizeBaseUrl(piUrl)
+                val piHost = URI(piNormalized).host
+                if (!piHost.isNullOrBlank()) {
+                    val scheme = radioUri.scheme ?: "http"
+                    val portPart = if (radioUri.port > 0) ":${radioUri.port}" else ""
+                    val pathPart = radioUri.rawPath?.ifBlank { "/data/aircraft.json" } ?: "/data/aircraft.json"
+                    "$scheme://$piHost$portPart$pathPart"
+                } else {
+                    RadioDebugClient.deriveRadioUrl(piUrl)
+                }
+            } else {
+                withScheme
+            }
+        } catch (_: Exception) {
+            RadioDebugClient.deriveRadioUrl(piUrl)
+        }
+    }
+
     private val _uiState = MutableStateFlow(
         SkylightControlUiState(
             piUrl = initialPiUrl,
             savedUrls = loadSavedUrls(),
             config = initialConfig,
-            radioUrl = RadioDebugClient.deriveRadioUrl(initialPiUrl),
+            radioUrl = initialRadioUrl,
             webFeedUrl = deriveWebFeedUrl(initialConfig, 25.0)
         )
     )
@@ -115,22 +220,80 @@ class SkylightViewModel(
     }
 
     private fun startStatusPolling() {
-        viewModelScope.launch {
+        statusPollingJob?.cancel()
+        statusPollingJob = viewModelScope.launch {
+            var pollTick = 0
             while (isActive) {
-                delay(4000L)
-                val url = _uiState.value.piUrl
-                val remoteStatus = client.fetchStatus(url)
-                if (remoteStatus != null) {
-                    _uiState.update {
-                        it.copy(piConnected = true, status = remoteStatus)
+                delay(5000L)
+                if (!isAppInForeground) continue
+                val state = _uiState.value
+                if (state.currentScreen != AppScreen.CONTROL_PANEL) continue
+                val url = state.piUrl
+                if (url.isBlank()) continue
+                if (!statusFetchMutex.tryLock()) continue
+                try {
+                    val remoteStatus = client.fetchStatus(url)
+                    if (remoteStatus != null) {
+                        _uiState.update {
+                            it.copy(piConnected = true, status = remoteStatus)
+                        }
+                        // Multi-device sync: refresh Pi config every 3rd tick (~15s) when idle
+                        pollTick++
+                        if (pollTick % 3 == 0 && patchConfigJob?.isActive != true) {
+                            val revBefore = configRevision
+                            val remoteCfg = client.fetchConfig(url)
+                            if (remoteCfg != null && revBefore == configRevision && _uiState.value.piUrl == url) {
+                                persistConfig(remoteCfg)
+                                val resolvedRadio = resolvePhoneRadioUrl(remoteCfg.radioUrl, url)
+                                _uiState.update {
+                                    it.copy(
+                                        config = remoteCfg,
+                                        radioUrl = resolvedRadio,
+                                        webFeedUrl = deriveWebFeedUrl(remoteCfg, it.radarZoomMiles)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(piConnected = false)
+                        }
                     }
-                } else {
-                    _uiState.update {
-                        it.copy(piConnected = false)
-                    }
+                } finally {
+                    statusFetchMutex.unlock()
                 }
             }
         }
+    }
+
+    fun onAppForegrounded() {
+        isAppInForeground = true
+        if (statusPollingJob?.isActive != true) {
+            startStatusPolling()
+        }
+        val state = _uiState.value
+        when (state.currentScreen) {
+            AppScreen.LIVE_RADAR -> {
+                if (state.radarPolling && liveRadarJob?.isActive != true) {
+                    startRadarLoop()
+                }
+            }
+            AppScreen.RADIO_DEBUG -> {
+                if (state.debugMode == DebugSourceMode.RADIO_DUMP && state.radioAutoRefresh && radioJob?.isActive != true) {
+                    toggleRadioAutoRefresh(true)
+                } else if (state.debugMode == DebugSourceMode.WEB_FEED && state.webFeedAutoRefresh && webFeedJob?.isActive != true) {
+                    toggleWebFeedAutoRefresh(true)
+                }
+            }
+            AppScreen.CONTROL_PANEL -> Unit
+        }
+    }
+
+    fun onAppBackgrounded() {
+        isAppInForeground = false
+        liveRadarJob?.cancel()
+        radioJob?.cancel()
+        webFeedJob?.cancel()
     }
 
     private fun loadSavedUrls(): List<String> {
@@ -165,7 +328,7 @@ class SkylightViewModel(
         try {
             val arr = JSONArray()
             urls.filterNot { PiControlClient.isExcludedUrl(it) }.forEach { arr.put(it) }
-            prefs.edit().putString("saved_urls", arr.toString()).apply()
+            prefs.edit { putString("saved_urls", arr.toString()) }
         } catch (_: Exception) {
         }
     }
@@ -195,47 +358,67 @@ class SkylightViewModel(
 
     fun setPiUrl(url: String) {
         val clean = url.trim()
-        if (PiControlClient.isExcludedUrl(clean)) {
-            return
-        }
-        val derivedRadio = RadioDebugClient.deriveRadioUrl(clean)
+        val derivedRadio = resolvePhoneRadioUrl(_uiState.value.config.radioUrl, clean)
         _uiState.update {
             it.copy(
                 piUrl = clean,
                 radioUrl = derivedRadio,
-                feedbackMessage = null
+                piConnectionMessage = null
             )
         }
-        try {
-            prefs.edit().putString("pi_url", clean).putString("radio_url", derivedRadio).apply()
-        } catch (_: Exception) {
+        if (clean.isNotBlank() && !PiControlClient.isExcludedUrl(clean)) {
+            try {
+                prefs.edit {
+                    putString("pi_url", clean)
+                    putString("radio_url", derivedRadio)
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 
     fun syncWithPi() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSyncing = true, feedbackMessage = null) }
-            val url = _uiState.value.piUrl
-            val remoteCfg = client.fetchConfig(url)
-            val remoteStatus = client.fetchStatus(url)
-            if (remoteCfg != null) {
-                _uiState.update {
-                    it.copy(
-                        piConnected = true,
-                        isSyncing = false,
-                        config = remoteCfg,
-                        webFeedUrl = deriveWebFeedUrl(remoteCfg, it.radarZoomMiles),
-                        status = remoteStatus ?: it.status,
-                        feedbackMessage = "Connected to Raspberry Pi at $url"
-                    )
+        val url = _uiState.value.piUrl
+        if (syncPiJob?.isActive == true && activeSyncUrl == url) return
+        syncPiJob?.cancel()
+        activeSyncUrl = url
+        val gen = ++syncGeneration
+        syncPiJob = viewModelScope.launch {
+            try {
+                _uiState.update { it.copy(isSyncing = true, piConnectionMessage = null) }
+                val remoteCfg = client.fetchConfig(url)
+                if (!isActive || gen != syncGeneration || _uiState.value.piUrl != url) return@launch
+
+                if (remoteCfg != null) {
+                    val remoteStatus = client.fetchStatus(url)
+                    if (!isActive || gen != syncGeneration || _uiState.value.piUrl != url) return@launch
+
+                    val resolvedRadio = resolvePhoneRadioUrl(remoteCfg.radioUrl, url)
+                    persistConfig(remoteCfg)
+                    _uiState.update {
+                        it.copy(
+                            piConnected = true,
+                            isSyncing = false,
+                            config = remoteCfg,
+                            radioUrl = resolvedRadio,
+                            webFeedUrl = deriveWebFeedUrl(remoteCfg, it.radarZoomMiles),
+                            status = remoteStatus ?: it.status,
+                            piConnectionMessage = "Connected to Skylight Pi"
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            piConnected = false,
+                            isSyncing = false,
+                            piConnectionMessage = "Couldn't reach your Pi. Changes are saved here and will sync once connected."
+                        )
+                    }
                 }
-            } else {
-                _uiState.update {
-                    it.copy(
-                        piConnected = false,
-                        isSyncing = false,
-                        feedbackMessage = "Pi unreachable at $url — editing config locally (will sync when reachable)"
-                    )
+            } finally {
+                if (gen == syncGeneration) {
+                    activeSyncUrl = null
+                    _uiState.update { if (it.isSyncing) it.copy(isSyncing = false) else it }
                 }
             }
         }
@@ -243,40 +426,98 @@ class SkylightViewModel(
 
     fun updateConfig(transform: (SkylightConfig) -> SkylightConfig) {
         val oldCfg = _uiState.value.config
-        val nextCfg = transform(oldCfg)
+        val rawNext = transform(oldCfg)
+        // Enforce minAltitudeFt <= maxAltitudeFt coherency
+        val nextCfg = if (rawNext.minAltitudeFt > rawNext.maxAltitudeFt) {
+            if (rawNext.minAltitudeFt != oldCfg.minAltitudeFt) {
+                rawNext.copy(maxAltitudeFt = rawNext.minAltitudeFt)
+            } else {
+                rawNext.copy(minAltitudeFt = rawNext.maxAltitudeFt)
+            }
+        } else {
+            rawNext
+        }
+
+        val rev = ++configRevision
+        val radioUrlChanged = nextCfg.radioUrl != oldCfg.radioUrl
+
+        val locationChanged = abs(nextCfg.centerLat - oldCfg.centerLat) > 1e-4 ||
+            abs(nextCfg.centerLon - oldCfg.centerLon) > 1e-4
+        if (locationChanged) {
+            clearTrails()
+        }
+
         _uiState.update { state ->
-            val updatedZoom = if (state.radarZoomMiles == oldCfg.radiusMiles || state.radarZoomMiles == 25.0) {
-                nextCfg.radiusMiles
+            val updatedZoom = if (nextCfg.radiusMiles != oldCfg.radiusMiles) {
+                nextCfg.radiusMiles.coerceIn(3.0, 150.0)
             } else {
                 state.radarZoomMiles
             }
             val syncedWebFeedUrl = deriveWebFeedUrl(nextCfg, updatedZoom)
+            val updatedRadioUrl = if (radioUrlChanged) {
+                resolvePhoneRadioUrl(nextCfg.radioUrl, state.piUrl)
+            } else {
+                state.radioUrl
+            }
             state.copy(
                 config = nextCfg,
                 radarZoomMiles = updatedZoom,
+                radioUrl = updatedRadioUrl,
                 webFeedUrl = syncedWebFeedUrl,
-                webFeedError = null
+                webFeedError = null,
+                aircraftTrails = if (locationChanged) emptyMap() else state.aircraftTrails
             )
         }
-        val url = _uiState.value.piUrl
-        viewModelScope.launch {
-            val synced = client.patchConfig(url, nextCfg)
-            if (synced != null) {
-                _uiState.update {
-                    it.copy(
-                        piConnected = true,
-                        config = synced,
-                        webFeedUrl = deriveWebFeedUrl(synced, it.radarZoomMiles)
-                    )
+
+        persistConfig(nextCfg)
+
+        if (radioUrlChanged) {
+            try {
+                prefs.edit { putString("radio_url", _uiState.value.radioUrl) }
+            } catch (_: Exception) {
+            }
+        }
+
+        if (nextCfg.showSatellites != oldCfg.showSatellites ||
+            nextCfg.skyTimeOffsetMin != oldCfg.skyTimeOffsetMin ||
+            nextCfg.centerLat != oldCfg.centerLat ||
+            nextCfg.centerLon != oldCfg.centerLon
+        ) {
+            refreshSkyLayer()
+        }
+
+        patchConfigJob?.cancel()
+        patchConfigJob = viewModelScope.launch {
+            delay(250L)
+            patchConfigMutex.lock()
+            try {
+                if (rev != configRevision) return@launch
+                val latestUrl = _uiState.value.piUrl
+                val latestCfg = _uiState.value.config
+                val synced = client.patchConfig(latestUrl, latestCfg)
+                if (synced != null && rev == configRevision) {
+                    persistConfig(synced)
+                    _uiState.update {
+                        it.copy(
+                            piConnected = true,
+                            config = synced,
+                            webFeedUrl = deriveWebFeedUrl(synced, it.radarZoomMiles)
+                        )
+                    }
                 }
+            } finally {
+                patchConfigMutex.unlock()
             }
         }
     }
 
     fun switchDataSource(source: DataSourceType) {
+        clearTrails()
         _uiState.update { state ->
             state.copy(
-                status = state.status.copy(source = source)
+                status = state.status.copy(source = source),
+                radarError = null,
+                aircraftTrails = emptyMap()
             )
         }
         if (_uiState.value.currentScreen == AppScreen.LIVE_RADAR) {
@@ -289,14 +530,12 @@ class SkylightViewModel(
                 _uiState.update {
                     it.copy(
                         piConnected = true,
-                        status = remoteStatus,
-                        feedbackMessage = "Switched Pi data source to ${source.label}"
+                        status = remoteStatus
                     )
                 }
+                setFeedbackMessage("Switched to ${source.label}")
             } else {
-                _uiState.update {
-                    it.copy(feedbackMessage = "Selected ${source.label}")
-                }
+                setFeedbackMessage("Using ${source.label}")
             }
         }
     }
@@ -331,9 +570,9 @@ class SkylightViewModel(
                         airport = matchingAirport ?: cfg.airport
                     )
                 }
-                _uiState.update { it.copy(feedbackMessage = "Location set to ${hit.name}") }
+                setFeedbackMessage("Location set to ${hit.name}")
             } else {
-                _uiState.update { it.copy(feedbackMessage = "No match for \"$query\"") }
+                setFeedbackMessage("Couldn't find \"$query\"")
             }
         }
     }
@@ -341,8 +580,8 @@ class SkylightViewModel(
     fun setPreciseLocation(lat: Double, lon: Double, isPreciseGps: Boolean = true) {
         val clampedLat = lat.coerceIn(-90.0, 90.0)
         val clampedLon = lon.coerceIn(-180.0, 180.0)
-        val formattedCoords = String.format(java.util.Locale.US, "%.4f, %.4f", clampedLat, clampedLon)
-        val label = if (isPreciseGps) "Precise GPS ($formattedCoords)" else "Custom ($formattedCoords)"
+        val formattedCoords = String.format(Locale.US, "%.4f, %.4f", clampedLat, clampedLon)
+        val label = if (isPreciseGps) "My Location ($formattedCoords)" else "Custom Location"
         updateConfig { cfg ->
             cfg.copy(
                 centerLat = clampedLat,
@@ -350,13 +589,23 @@ class SkylightViewModel(
                 locationName = label
             )
         }
-        _uiState.update {
-            it.copy(feedbackMessage = "Location updated to $formattedCoords")
-        }
+        setFeedbackMessage("Location updated")
     }
 
     fun setFeedbackMessage(message: String) {
+        feedbackJob?.cancel()
         _uiState.update { it.copy(feedbackMessage = message) }
+        feedbackJob = viewModelScope.launch {
+            delay(3500L)
+            _uiState.update { state ->
+                if (state.feedbackMessage == message) state.copy(feedbackMessage = null) else state
+            }
+        }
+    }
+
+    fun clearFeedbackMessage() {
+        feedbackJob?.cancel()
+        _uiState.update { it.copy(feedbackMessage = null) }
     }
 
     fun importAirportRunways(code: String) {
@@ -371,15 +620,9 @@ class SkylightViewModel(
                         showAirport = true
                     )
                 }
-                _uiState.update {
-                    it.copy(
-                        feedbackMessage = "Imported ${airport.runways.size} runways for ${airport.icao} (${airport.name})"
-                    )
-                }
+                setFeedbackMessage("Loaded ${airport.runways.size} runways for ${airport.name} (${airport.icao})")
             } else {
-                _uiState.update {
-                    it.copy(feedbackMessage = "Airport \"$code\" not found (try KSFO, KLAX, KJFK, EGLL, RJTT)")
-                }
+                setFeedbackMessage("Airport \"$code\" not found. Try KSFO, KLAX, KJFK, EGLL, or RJTT.")
             }
         }
     }
@@ -389,7 +632,9 @@ class SkylightViewModel(
             val id = "loc_${System.currentTimeMillis()}"
             val profile = LocationProfile(
                 id = id,
-                name = cfg.locationName.ifBlank { "%.4f, %.4f".format(cfg.centerLat, cfg.centerLon) },
+                name = cfg.locationName.ifBlank {
+                    String.format(Locale.US, "%.4f, %.4f", cfg.centerLat, cfg.centerLon)
+                },
                 lat = cfg.centerLat,
                 lon = cfg.centerLon,
                 radiusMiles = cfg.radiusMiles,
@@ -401,7 +646,7 @@ class SkylightViewModel(
             }
             cfg.copy(locationProfiles = rest + profile)
         }
-        _uiState.update { it.copy(feedbackMessage = "Saved current location profile") }
+        setFeedbackMessage("Saved place to your list")
     }
 
     fun switchToProfile(profile: LocationProfile) {
@@ -415,7 +660,7 @@ class SkylightViewModel(
                 showAirport = profile.showAirport
             )
         }
-        _uiState.update { it.copy(feedbackMessage = "Switched to ${profile.name}") }
+        setFeedbackMessage("Location set to ${profile.name}")
     }
 
     fun removeProfile(id: String) {
@@ -433,14 +678,12 @@ class SkylightViewModel(
                     cfg.copy(
                         centerLat = centroid.first,
                         centerLon = centroid.second,
-                        locationName = "Traffic center"
+                        locationName = "Nearby Traffic"
                     )
                 }
-                _uiState.update { it.copy(feedbackMessage = "Centered on active traffic") }
+                setFeedbackMessage("Centered on nearby traffic")
             } else {
-                _uiState.update {
-                    it.copy(feedbackMessage = "No live aircraft positions available from Pi to center on")
-                }
+                setFeedbackMessage("No live aircraft available to center on yet")
             }
         }
     }
@@ -458,50 +701,91 @@ class SkylightViewModel(
             val url = _uiState.value.piUrl
             val remoteReset = client.resetConfigOnPi(url)
             val fresh = remoteReset ?: SkylightConfig()
+            configRevision++
+            patchConfigJob?.cancel()
+            persistConfig(fresh)
+            clearTrails()
             _uiState.update {
                 it.copy(
                     config = fresh,
+                    radioUrl = resolvePhoneRadioUrl(fresh.radioUrl, url),
                     webFeedUrl = deriveWebFeedUrl(fresh, it.radarZoomMiles),
-                    feedbackMessage = "Reset configuration to defaults"
+                    aircraftTrails = emptyMap()
                 )
             }
+            setFeedbackMessage("Restored default settings")
         }
     }
 
-    private var liveRadarJob: Job? = null
+    private fun stopDebugAutoRefresh(releaseRawJson: Boolean = false) {
+        radioJob?.cancel()
+        webFeedJob?.cancel()
+        _uiState.update { state ->
+            state.copy(
+                radioAutoRefresh = false,
+                webFeedAutoRefresh = false,
+                radioSnapshot = if (releaseRawJson) state.radioSnapshot?.copy(rawJson = "") else state.radioSnapshot,
+                webFeedSnapshot = if (releaseRawJson) state.webFeedSnapshot?.copy(rawJson = "") else state.webFeedSnapshot
+            )
+        }
+    }
 
     fun navigateTo(screen: AppScreen) {
-        _uiState.update { it.copy(currentScreen = screen) }
+        if (screen != AppScreen.LIVE_RADAR) {
+            liveRadarJob?.cancel()
+            clearTrails()
+        }
+        if (screen != AppScreen.RADIO_DEBUG) {
+            stopDebugAutoRefresh(releaseRawJson = true)
+        }
+
+        _uiState.update {
+            it.copy(
+                currentScreen = screen,
+                isRadarFullScreen = if (screen == AppScreen.LIVE_RADAR) it.isRadarFullScreen else false,
+                aircraftTrails = if (screen == AppScreen.LIVE_RADAR) it.aircraftTrails else emptyMap()
+            )
+        }
+
         when (screen) {
             AppScreen.LIVE_RADAR -> {
-                fetchLiveRadarFeed()
+                refreshSkyLayer()
                 if (_uiState.value.radarPolling) {
                     startRadarLoop()
+                } else {
+                    fetchLiveRadarFeed()
                 }
             }
             AppScreen.RADIO_DEBUG -> {
-                liveRadarJob?.cancel()
                 if (_uiState.value.debugMode == DebugSourceMode.RADIO_DUMP) {
-                    if (_uiState.value.radioSnapshot == null) {
+                    if (_uiState.value.radioSnapshot == null || _uiState.value.radioSnapshot?.rawJson.isNullOrEmpty()) {
                         fetchRadioDump()
                     }
                 } else {
-                    if (_uiState.value.webFeedSnapshot == null) {
+                    if (_uiState.value.webFeedSnapshot == null || _uiState.value.webFeedSnapshot?.rawJson.isNullOrEmpty()) {
                         fetchWebFeed()
                     }
                 }
             }
-            AppScreen.CONTROL_PANEL -> {
-                liveRadarJob?.cancel()
-            }
+            AppScreen.CONTROL_PANEL -> Unit
         }
     }
 
     fun navigateBack() {
         liveRadarJob?.cancel()
-        radioJob?.cancel()
-        webFeedJob?.cancel()
-        _uiState.update { it.copy(currentScreen = AppScreen.CONTROL_PANEL) }
+        clearTrails()
+        stopDebugAutoRefresh(releaseRawJson = true)
+        _uiState.update {
+            it.copy(
+                currentScreen = AppScreen.CONTROL_PANEL,
+                isRadarFullScreen = false,
+                aircraftTrails = emptyMap()
+            )
+        }
+    }
+
+    fun setRadarFullScreen(fullScreen: Boolean) {
+        _uiState.update { it.copy(isRadarFullScreen = fullScreen) }
     }
 
     fun setRadarZoom(miles: Double) {
@@ -539,24 +823,77 @@ class SkylightViewModel(
         liveRadarJob?.cancel()
         liveRadarJob = viewModelScope.launch {
             while (isActive) {
-                fetchLiveRadarFeed()
-                delay(1500L)
+                if (isAppInForeground && _uiState.value.currentScreen == AppScreen.LIVE_RADAR) {
+                    refreshSkyLayer()
+                    performLiveRadarFetch()
+                }
+                delay(2000L)
             }
         }
     }
 
-    fun setDebugMode(mode: DebugSourceMode) {
-        _uiState.update { it.copy(debugMode = mode) }
-        when (mode) {
-            DebugSourceMode.RADIO_DUMP -> {
-                if (_uiState.value.radioSnapshot == null) {
-                    fetchRadioDump()
-                }
+    fun refreshSkyLayer(forceFetchSatellites: Boolean = false) {
+        val state = _uiState.value
+        val cfg = state.config
+        val skyMillis = System.currentTimeMillis() + cfg.skyTimeOffsetMin * 60_000L
+
+        if (!cfg.showSatellites) {
+            _uiState.update { it.copy(satellites = emptyList(), skyTimestampMillis = skyMillis) }
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val cacheStale = (satelliteCache.elements.isEmpty() && satelliteCache.directFixes.isEmpty()) ||
+                (now - satelliteCache.fetchedAtMillis > 20 * 60_000L)
+
+        if (!cacheStale) {
+            val visible = satelliteClient.computeVisibleSatellites(
+                cache = satelliteCache,
+                observerLatDeg = cfg.centerLat,
+                observerLonDeg = cfg.centerLon,
+                targetEpochMillis = skyMillis
+            )
+            _uiState.update { it.copy(satellites = visible, skyTimestampMillis = skyMillis) }
+            return
+        }
+
+        _uiState.update { it.copy(skyTimestampMillis = skyMillis) }
+        if (satelliteFetchJob?.isActive == true && !forceFetchSatellites) return
+
+        satelliteFetchJob = viewModelScope.launch {
+            val freshCache = satelliteClient.fetchCatalog()
+            if (freshCache.elements.isNotEmpty() || freshCache.directFixes.isNotEmpty()) {
+                satelliteCache = freshCache
             }
-            DebugSourceMode.WEB_FEED -> {
-                if (_uiState.value.webFeedSnapshot == null) {
-                    fetchWebFeed()
-                }
+            val latestCfg = _uiState.value.config
+            val latestSkyMillis = System.currentTimeMillis() + latestCfg.skyTimeOffsetMin * 60_000L
+            val visible = if (latestCfg.showSatellites) {
+                satelliteClient.computeVisibleSatellites(
+                    cache = satelliteCache,
+                    observerLatDeg = latestCfg.centerLat,
+                    observerLonDeg = latestCfg.centerLon,
+                    targetEpochMillis = latestSkyMillis
+                )
+            } else {
+                emptyList()
+            }
+            _uiState.update { it.copy(satellites = visible, skyTimestampMillis = latestSkyMillis) }
+        }
+    }
+
+    fun setDebugMode(mode: DebugSourceMode) {
+        // Stop auto-refresh for the inactive debug mode when switching modes
+        if (mode == DebugSourceMode.RADIO_DUMP) {
+            webFeedJob?.cancel()
+            _uiState.update { it.copy(debugMode = mode, webFeedAutoRefresh = false) }
+            if (_uiState.value.radioSnapshot == null) {
+                fetchRadioDump()
+            }
+        } else {
+            radioJob?.cancel()
+            _uiState.update { it.copy(debugMode = mode, radioAutoRefresh = false) }
+            if (_uiState.value.webFeedSnapshot == null) {
+                fetchWebFeed()
             }
         }
     }
@@ -565,7 +902,7 @@ class SkylightViewModel(
         val trimmed = url.trim()
         _uiState.update { it.copy(radioUrl = trimmed, radioError = null) }
         try {
-            prefs.edit().putString("radio_url", trimmed).apply()
+            prefs.edit { putString("radio_url", trimmed) }
         } catch (_: Exception) {
         }
     }
@@ -589,15 +926,23 @@ class SkylightViewModel(
 
     /**
      * Strictly pulls telemetry from the local ADS-B radio receiver dump only (no web feed, no mock fallback).
-     * Mirroring cpaczek/skylight: queries aircraft.json directly without /api/aircraft or web proxying.
      */
     fun fetchRadioDump() {
         viewModelScope.launch {
+            performRadioDumpFetch()
+        }
+    }
+
+    private suspend fun performRadioDumpFetch() {
+        if (!radioFetchMutex.tryLock()) return
+        try {
             _uiState.update { it.copy(radioLoading = true, radioError = null) }
             val state = _uiState.value
-            val primary = state.radioUrl.ifBlank { state.config.radioUrl }.ifBlank { RadioDebugClient.DEFAULT_RADIO_URL }
+            val primary = state.radioUrl
+                .ifBlank { resolvePhoneRadioUrl(state.config.radioUrl, state.piUrl) }
+                .ifBlank { RadioDebugClient.DEFAULT_RADIO_URL }
 
-            when (val res = radioClient.fetchAircraft(primary, emptyList())) {
+            when (val res = radioClient.fetchAircraft(primary, emptyList(), includeRawJson = true)) {
                 is RadioFetchResult.Success -> {
                     _uiState.update {
                         it.copy(
@@ -617,6 +962,8 @@ class SkylightViewModel(
                     }
                 }
             }
+        } finally {
+            radioFetchMutex.unlock()
         }
     }
 
@@ -625,12 +972,19 @@ class SkylightViewModel(
      */
     fun fetchWebFeed() {
         viewModelScope.launch {
+            performWebFeedFetch()
+        }
+    }
+
+    private suspend fun performWebFeedFetch() {
+        if (!webFeedFetchMutex.tryLock()) return
+        try {
             _uiState.update { it.copy(webFeedLoading = true, webFeedError = null) }
             val state = _uiState.value
             val target = state.webFeedUrl.ifBlank {
                 deriveWebFeedUrl(state.config, state.radarZoomMiles)
             }
-            when (val res = radioClient.fetchAircraft(target, emptyList())) {
+            when (val res = radioClient.fetchAircraft(target, emptyList(), includeRawJson = true)) {
                 is RadioFetchResult.Success -> {
                     _uiState.update {
                         it.copy(
@@ -650,53 +1004,137 @@ class SkylightViewModel(
                     }
                 }
             }
+        } finally {
+            webFeedFetchMutex.unlock()
         }
     }
 
     /**
      * Feed fetcher for the Live Radar projector preview. Respects control panel data source (radio vs API).
-     * Updates radarSnapshot independently so it never pollutes or overwrites the Radio Debug page.
+     * Never substitutes fake simulated traffic when offline; reports real errors clearly.
      */
     fun fetchLiveRadarFeed() {
         viewModelScope.launch {
-            _uiState.update { it.copy(radarLoading = true, radarError = null) }
+            performLiveRadarFetch()
+        }
+    }
+
+    private fun recordAircraftTrails(
+        aircraft: List<RadioAircraft>,
+        nowMillis: Long,
+        trailSeconds: Int,
+        staleSec: Int
+    ): Map<String, List<TrailPoint>> {
+        val windowMillis = trailSeconds.coerceAtLeast(15) * 1000L
+        val pruneCutoff = nowMillis - windowMillis
+        val staleCutoff = nowMillis - staleSec.coerceAtLeast(20) * 1000L
+
+        for (ac in aircraft) {
+            val lat = ac.lat ?: continue
+            val lon = ac.lon ?: continue
+            trailLastSeenMillis[ac.hex] = nowMillis
+            val deque = trailHistory.getOrPut(ac.hex) { ArrayDeque(16) }
+            val last = deque.lastOrNull()
+            if (last == null || abs(last.lat - lat) > 1e-5 || abs(last.lon - lon) > 1e-5) {
+                deque.addLast(TrailPoint(lat = lat, lon = lon, timestampMillis = nowMillis))
+                while (deque.size > MAX_TRAIL_POINTS_PER_AIRCRAFT) {
+                    deque.removeFirst()
+                }
+            }
+            while (deque.isNotEmpty() && deque.first().timestampMillis < pruneCutoff) {
+                deque.removeFirst()
+            }
+        }
+
+        // Prune vanished aircraft to keep memory strictly bounded
+        val staleHexes = trailLastSeenMillis.entries
+            .filter { it.value < staleCutoff }
+            .map { it.key }
+        for (hex in staleHexes) {
+            trailLastSeenMillis.remove(hex)
+            trailHistory.remove(hex)
+        }
+        // Hard cap on total tracked trails
+        while (trailHistory.size > MAX_TRACKED_TRAILS) {
+            val oldestKey = trailHistory.keys.firstOrNull() ?: break
+            trailHistory.remove(oldestKey)
+            trailLastSeenMillis.remove(oldestKey)
+        }
+
+        if (trailSeconds <= 0) return emptyMap()
+        val snapshot = HashMap<String, List<TrailPoint>>(trailHistory.size)
+        for ((hex, deque) in trailHistory) {
+            if (deque.size >= 2) {
+                snapshot[hex] = deque.toList()
+            }
+        }
+        return snapshot
+    }
+
+    private suspend fun performLiveRadarFetch() {
+        if (!radarFetchMutex.tryLock()) return
+        try {
+            _uiState.update { it.copy(radarLoading = true) }
             val state = _uiState.value
             val cfg = state.config
             val isApiSource = state.status.source == DataSourceType.API
 
-            val targetUrl = if (isApiSource) {
+            val directUrl = if (isApiSource) {
                 deriveWebFeedUrl(cfg, state.radarZoomMiles)
             } else {
-                state.radioUrl.ifBlank { cfg.radioUrl }.ifBlank { RadioDebugClient.DEFAULT_RADIO_URL }
+                state.radioUrl
+                    .ifBlank { resolvePhoneRadioUrl(cfg.radioUrl, state.piUrl) }
+                    .ifBlank { RadioDebugClient.DEFAULT_RADIO_URL }
             }
 
-            when (val res = radioClient.fetchAircraft(targetUrl, emptyList())) {
+            // Prefer the Pi's enriched /api/aircraft endpoint when connected (includes routes,
+            // airline names, aircraft types, registrations, and destination coordinates).
+            val res: RadioFetchResult = if (state.piConnected && state.piUrl.isNotBlank()) {
+                val piAircraftUrl = "${client.normalizeBaseUrl(state.piUrl)}/api/aircraft"
+                val piResult = radioClient.fetchAircraft(piAircraftUrl, emptyList(), includeRawJson = false)
+                if (piResult is RadioFetchResult.Success) {
+                    piResult
+                } else {
+                    radioClient.fetchAircraft(directUrl, emptyList(), includeRawJson = false)
+                }
+            } else {
+                radioClient.fetchAircraft(directUrl, emptyList(), includeRawJson = false)
+            }
+
+            when (res) {
                 is RadioFetchResult.Success -> {
+                    val trails = recordAircraftTrails(
+                        aircraft = res.snapshot.aircraft,
+                        nowMillis = res.snapshot.fetchTimestampMillis,
+                        trailSeconds = cfg.trailSeconds,
+                        staleSec = cfg.staleSec
+                    )
                     _uiState.update {
                         it.copy(
                             radarLoading = false,
                             radarSnapshot = res.snapshot,
+                            aircraftTrails = trails,
                             radarError = null
                         )
                     }
                 }
                 is RadioFetchResult.Error -> {
-                    // Fallback to active simulated radar traffic around current center coordinates
-                    val fallbackSnapshot = radioClient.generateSimulatedSnapshot(
-                        centerLat = cfg.centerLat,
-                        centerLon = cfg.centerLon,
-                        radiusMiles = state.radarZoomMiles
-                    )
                     _uiState.update {
                         it.copy(
                             radarLoading = false,
-                            radarSnapshot = fallbackSnapshot,
-                            radarError = null
+                            radarError = "Feed unavailable: ${res.message}"
                         )
                     }
                 }
             }
+        } finally {
+            radarFetchMutex.unlock()
         }
+    }
+
+    companion object {
+        private const val MAX_TRAIL_POINTS_PER_AIRCRAFT = 60
+        private const val MAX_TRACKED_TRAILS = 200
     }
 
     fun toggleRadioAutoRefresh(enabled: Boolean? = null) {
@@ -706,7 +1144,9 @@ class SkylightViewModel(
         if (nextState) {
             radioJob = viewModelScope.launch {
                 while (isActive) {
-                    fetchRadioDump()
+                    if (isAppInForeground && _uiState.value.currentScreen == AppScreen.RADIO_DEBUG) {
+                        performRadioDumpFetch()
+                    }
                     delay(2500L)
                 }
             }
@@ -720,7 +1160,9 @@ class SkylightViewModel(
         if (nextState) {
             webFeedJob = viewModelScope.launch {
                 while (isActive) {
-                    fetchWebFeed()
+                    if (isAppInForeground && _uiState.value.currentScreen == AppScreen.RADIO_DEBUG) {
+                        performWebFeedFetch()
+                    }
                     delay(3000L)
                 }
             }

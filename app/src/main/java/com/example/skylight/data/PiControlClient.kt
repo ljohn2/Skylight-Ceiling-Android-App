@@ -33,7 +33,7 @@ data class GeocodeResult(
 )
 
 class PiControlClient {
-    private val userAgent = "skylight-android-control/1.0"
+    private val userAgent = "skylight-android-control/14.0"
 
     fun normalizeBaseUrl(rawUrl: String): String {
         val fallback = rawUrl.trim().ifBlank { DEFAULT_PI_URL }
@@ -166,9 +166,10 @@ class PiControlClient {
             }
 
             // 4. Direct OpenStreetMap Nominatim lookup
+            var conn: HttpURLConnection? = null
             try {
                 val url = URL("https://nominatim.openstreetmap.org/search?format=json&limit=1&q=$encoded")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
+                conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 3500
                     readTimeout = 3500
@@ -180,15 +181,21 @@ class PiControlClient {
                     if (arr.length() > 0) {
                         val hit = arr.getJSONObject(0)
                         val name = hit.optString("display_name", trimmed).split(",").take(2).joinToString(",")
-                        return@withContext GeocodeResult(
-                            name = name,
-                            lat = hit.getString("lat").toDouble(),
-                            lon = hit.getString("lon").toDouble()
-                        )
+                        val lat = hit.getString("lat").toDoubleOrNull()
+                        val lon = hit.getString("lon").toDoubleOrNull()
+                        if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
+                            return@withContext GeocodeResult(
+                                name = name,
+                                lat = lat,
+                                lon = lon
+                            )
+                        }
                     }
                 }
             } catch (_: Exception) {
                 // Ignore
+            } finally {
+                conn?.disconnect()
             }
             null
         }
@@ -213,34 +220,44 @@ class PiControlClient {
         }
 
     private fun getJsonObject(urlString: String): JSONObject? {
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 2500
-            readTimeout = 2500
-            setRequestProperty("User-Agent", userAgent)
-            setRequestProperty("Accept", "application/json")
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 2500
+                readTimeout = 2500
+                setRequestProperty("User-Agent", userAgent)
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            JSONObject(text)
+        } finally {
+            conn?.disconnect()
         }
-        if (conn.responseCode !in 200..299) return null
-        val text = conn.inputStream.bufferedReader().use { it.readText() }
-        return JSONObject(text)
     }
 
     private fun postJsonObject(urlString: String, body: JSONObject): JSONObject? {
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 2500
-            readTimeout = 2500
-            setRequestProperty("User-Agent", userAgent)
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("Accept", "application/json")
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 2500
+                readTimeout = 2500
+                setRequestProperty("User-Agent", userAgent)
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { os ->
+                os.write(body.toString().toByteArray(Charsets.UTF_8))
+            }
+            if (conn.responseCode !in 200..299) return null
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            JSONObject(text)
+        } finally {
+            conn?.disconnect()
         }
-        conn.outputStream.use { os ->
-            os.write(body.toString().toByteArray(Charsets.UTF_8))
-        }
-        if (conn.responseCode !in 200..299) return null
-        val text = conn.inputStream.bufferedReader().use { it.readText() }
-        return JSONObject(text)
     }
 
     companion object {
@@ -255,6 +272,21 @@ class PiControlClient {
                    clean == "https://skylight.local" ||
                    clean == "skylight.local" ||
                    clean.contains("raspberrypi.local")
+        }
+
+        fun extractHost(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isBlank()) return "skylight.local"
+            return try {
+                val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                    trimmed
+                } else {
+                    "http://$trimmed"
+                }
+                java.net.URI(withScheme).host?.takeIf { it.isNotBlank() } ?: "skylight.local"
+            } catch (_: Exception) {
+                trimmed.substringAfter("://").substringBefore(":").substringBefore("/").ifBlank { "skylight.local" }
+            }
         }
 
         fun parseStatusJson(json: JSONObject): PiSourceStatus {
@@ -294,7 +326,7 @@ class PiControlClient {
                 fullName = json.optString("fullName", json.optString("name", "SFO")),
                 lat = json.optDouble("lat", 37.6213),
                 lon = json.optDouble("lon", -122.3790),
-                runways = runways.ifEmpty { AirportsCatalog.SFO.runways }
+                runways = runways
             )
         }
 

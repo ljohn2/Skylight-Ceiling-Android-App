@@ -1,5 +1,11 @@
 package com.example.skylight.model
 
+data class TrailPoint(
+    val lat: Double,
+    val lon: Double,
+    val timestampMillis: Long
+)
+
 data class RadioAircraft(
     val hex: String,
     val flight: String? = null,
@@ -20,9 +26,24 @@ data class RadioAircraft(
     val nacP: Int? = null,
     val messages: Long? = null,
     val seenSec: Double? = null,
-    val rssiDb: Double? = null
+    val rssiDb: Double? = null,
+    val isOnGround: Boolean = false,
+    val registration: String? = null,
+    val aircraftType: String? = null,
+    val airlineName: String? = null,
+    val originCode: String? = null,
+    val originName: String? = null,
+    val destCode: String? = null,
+    val destName: String? = null,
+    val destLat: Double? = null,
+    val destLon: Double? = null,
+    val destDistanceNm: Double? = null,
+    val destLocalTime: String? = null
 ) {
-    val hasPosition: Boolean get() = lat != null && lon != null
+    val hasPosition: Boolean
+        get() = lat != null && lon != null &&
+            !lat.isNaN() && !lon.isNaN() &&
+            lat in -90.0..90.0 && lon in -180.0..180.0
     val displayCallsign: String get() = flight?.trim()?.ifBlank { null } ?: hex.uppercase()
     val isEmergency: Boolean get() = (emergency != null && emergency != "none") ||
             squawk in listOf("7500", "7600", "7700")

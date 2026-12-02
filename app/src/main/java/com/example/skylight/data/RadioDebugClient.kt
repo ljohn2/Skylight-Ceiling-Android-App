@@ -2,6 +2,7 @@ package com.example.skylight.data
 
 import com.example.skylight.model.RadioAircraft
 import com.example.skylight.model.RadioDebugSnapshot
+import com.example.skylight.util.RadarProjection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -9,6 +10,9 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
+import java.util.zip.GZIPInputStream
+import kotlin.math.roundToInt
 
 sealed interface RadioFetchResult {
     data class Success(val snapshot: RadioDebugSnapshot) : RadioFetchResult
@@ -16,10 +20,29 @@ sealed interface RadioFetchResult {
 }
 
 class RadioDebugClient {
-    private val userAgent = "skylight-android-control/1.2"
+    private val userAgent = "skylight-android-control/14.0"
 
     companion object {
         const val DEFAULT_RADIO_URL = "http://skylight.local:8080/data/aircraft.json"
+        private const val MAX_RESPONSE_CHARS = 1_500_000
+        private const val MAX_RETAINED_RAW_JSON_CHARS = 48_000
+
+        private fun readBoundedText(reader: BufferedReader, maxChars: Int = MAX_RESPONSE_CHARS): String {
+            val sb = StringBuilder(8192)
+            val buffer = CharArray(4096)
+            var total = 0
+            while (true) {
+                val read = reader.read(buffer)
+                if (read <= 0) break
+                val allowed = (maxChars - total).coerceAtMost(read)
+                if (allowed > 0) {
+                    sb.append(buffer, 0, allowed)
+                    total += allowed
+                }
+                if (total >= maxChars) break
+            }
+            return sb.toString()
+        }
 
         fun deriveRadioUrl(piUrl: String): String {
             val trimmed = piUrl.trim()
@@ -50,18 +73,24 @@ class RadioDebugClient {
             }
         }
 
+        /**
+         * Formats an ADS-B aggregator URL template using observer coordinates and radius in nautical miles.
+         * Public APIs (adsb.fi, adsb.lol, airplanes.live) accept distance in nautical miles.
+         */
         fun formatApiUrl(template: String, lat: Double, lon: Double, distMiles: Double): String {
+            val distNm = RadarProjection.milesToNauticalMiles(distMiles).roundToInt().coerceIn(5, 250)
             return template
-                .replace("{lat}", "%.4f".format(java.util.Locale.US, lat))
-                .replace("{lon}", "%.4f".format(java.util.Locale.US, lon))
-                .replace("{r}", distMiles.toInt().coerceAtLeast(5).toString())
-                .replace("{dist}", distMiles.toInt().coerceAtLeast(5).toString())
+                .replace("{lat}", "%.4f".format(Locale.US, lat))
+                .replace("{lon}", "%.4f".format(Locale.US, lon))
+                .replace("{r}", distNm.toString())
+                .replace("{dist}", distNm.toString())
         }
     }
 
     suspend fun fetchAircraft(
         endpointUrl: String,
-        fallbackUrls: List<String> = emptyList()
+        fallbackUrls: List<String> = emptyList(),
+        includeRawJson: Boolean = true
     ): RadioFetchResult = withContext(Dispatchers.IO) {
         val targets = buildList {
             val primary = endpointUrl.trim().ifBlank { DEFAULT_RADIO_URL }
@@ -74,7 +103,7 @@ class RadioDebugClient {
             }
         }
 
-        var lastError: String = "No valid endpoints"
+        var lastError = "No valid endpoints"
         var lastCode: Int? = null
 
         for (target in targets) {
@@ -93,12 +122,20 @@ class RadioDebugClient {
                     readTimeout = 3000
                     setRequestProperty("User-Agent", userAgent)
                     setRequestProperty("Accept", "application/json, text/plain, */*")
+                    setRequestProperty("Accept-Encoding", "gzip")
                 }
 
                 val code = conn.responseCode
                 if (code in 200..299) {
-                    val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-                    val snapshot = parseSnapshot(body, fullUrl)
+                    val stream = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
+                        GZIPInputStream(conn.inputStream)
+                    } else {
+                        conn.inputStream
+                    }
+                    val body = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use {
+                        readBoundedText(it)
+                    }
+                    val snapshot = parseSnapshot(body, fullUrl, includeRawJson)
                     return@withContext RadioFetchResult.Success(snapshot)
                 } else {
                     lastCode = code
@@ -126,62 +163,108 @@ class RadioDebugClient {
         return null
     }
 
-    fun parseSnapshot(rawJson: String, sourceUrl: String = DEFAULT_RADIO_URL): RadioDebugSnapshot {
+    private fun optSafeInt(item: JSONObject, vararg keys: String): Int? {
+        for (key in keys) {
+            if (item.has(key) && !item.isNull(key)) {
+                val value = when (val raw = item.get(key)) {
+                    is Number -> raw.toDouble().takeIf { it.isFinite() }?.roundToInt()
+                    is String -> raw.trim().toDoubleOrNull()?.takeIf { it.isFinite() }?.roundToInt()
+                    else -> null
+                }
+                if (value != null) return value
+            }
+        }
+        return null
+    }
+
+    private fun optSafeLong(item: JSONObject, vararg keys: String): Long? {
+        for (key in keys) {
+            if (item.has(key) && !item.isNull(key)) {
+                val value = when (val raw = item.get(key)) {
+                    is Number -> raw.toLong()
+                    is String -> raw.trim().toLongOrNull()
+                    else -> null
+                }
+                if (value != null) return value
+            }
+        }
+        return null
+    }
+
+    private fun optSafeDouble(item: JSONObject, vararg keys: String): Double? {
+        for (key in keys) {
+            if (item.has(key) && !item.isNull(key)) {
+                val value = when (val raw = item.get(key)) {
+                    is Number -> raw.toDouble().takeIf { it.isFinite() }
+                    is String -> raw.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
+                    else -> null
+                }
+                if (value != null) return value
+            }
+        }
+        return null
+    }
+
+    fun parseSnapshot(
+        rawJson: String,
+        sourceUrl: String = DEFAULT_RADIO_URL,
+        includeRawJson: Boolean = true
+    ): RadioDebugSnapshot {
         val obj = JSONObject(rawJson)
-        val now = obj.optDouble("now", (System.currentTimeMillis() / 1000.0))
-        val messages = obj.optLong("messages", 0L)
+        val now = optSafeDouble(obj, "now") ?: (System.currentTimeMillis() / 1000.0)
+        val messages = optSafeLong(obj, "messages") ?: 0L
         val arr = obj.optJSONArray("aircraft") ?: obj.optJSONArray("ac")
-        val aircraftList = mutableListOf<RadioAircraft>()
+        val aircraftList = ArrayList<RadioAircraft>(arr?.length() ?: 0)
 
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
                 val hex = optSafeString(item, "hex", "icao") ?: continue
                 val flight = optSafeString(item, "flight", "callsign", "r")
-                val altBaro = if (item.has("alt_baro") && !item.isNull("alt_baro")) {
-                    when (val v = item.get("alt_baro")) {
-                        is Number -> v.toInt()
-                        is String -> v.toIntOrNull()
-                        else -> null
-                    }
-                } else if (item.has("altitude") && !item.isNull("altitude")) {
-                    when (val v = item.get("altitude")) {
-                        is Number -> v.toInt()
-                        is String -> v.toIntOrNull()
-                        else -> null
-                    }
-                } else null
-
-                val altGeom = if (item.has("alt_geom") && !item.isNull("alt_geom")) {
-                    item.optInt("alt_geom")
-                } else null
-
-                val gs = if (item.has("gs") && !item.isNull("gs")) {
-                    item.optDouble("gs")
-                } else if (item.has("speed") && !item.isNull("speed")) {
-                    item.optDouble("speed")
-                } else null
-
-                val track = if (item.has("track") && !item.isNull("track")) {
-                    item.optDouble("track")
-                } else if (item.has("heading") && !item.isNull("heading")) {
-                    item.optDouble("heading")
-                } else null
-
-                val baroRate = if (item.has("baro_rate") && !item.isNull("baro_rate")) item.optInt("baro_rate") else null
+                val rawAltBaroStr = optSafeString(item, "alt_baro", "altitude")
+                val isOnGround = rawAltBaroStr.equals("ground", ignoreCase = true)
+                val altBaro = optSafeInt(item, "alt_baro", "altitude")
+                val altGeom = optSafeInt(item, "alt_geom")
+                val gs = optSafeDouble(item, "gs", "speed")
+                val track = optSafeDouble(item, "track", "heading")
+                val baroRate = optSafeInt(item, "baro_rate")
                 val squawk = optSafeString(item, "squawk")
                 val emergency = optSafeString(item, "emergency")
                 val category = optSafeString(item, "category")
-                val lat = if (item.has("lat") && !item.isNull("lat")) item.optDouble("lat") else null
-                val lon = if (item.has("lon") && !item.isNull("lon")) item.optDouble("lon") else null
-                val nic = if (item.has("nic") && !item.isNull("nic")) item.optInt("nic") else null
-                val rc = if (item.has("rc") && !item.isNull("rc")) item.optInt("rc") else null
-                val seenPos = if (item.has("seen_pos") && !item.isNull("seen_pos")) item.optDouble("seen_pos") else null
-                val version = if (item.has("version") && !item.isNull("version")) item.optInt("version") else null
-                val nacP = if (item.has("nac_p") && !item.isNull("nac_p")) item.optInt("nac_p") else null
-                val msgCount = if (item.has("messages") && !item.isNull("messages")) item.optLong("messages") else null
-                val seen = if (item.has("seen") && !item.isNull("seen")) item.optDouble("seen") else null
-                val rssi = if (item.has("rssi") && !item.isNull("rssi")) item.optDouble("rssi") else null
+                val lat = optSafeDouble(item, "lat")?.takeIf { it in -90.0..90.0 }
+                val lon = optSafeDouble(item, "lon")?.takeIf { it in -180.0..180.0 }
+                val nic = optSafeInt(item, "nic")
+                val rc = optSafeInt(item, "rc")
+                val seenPos = optSafeDouble(item, "seen_pos")
+                val version = optSafeInt(item, "version")
+                val nacP = optSafeInt(item, "nac_p")
+                val msgCount = optSafeLong(item, "messages")
+                val seen = optSafeDouble(item, "seen")
+                val rssi = optSafeDouble(item, "rssi")
+
+                val registration = optSafeString(item, "reg", "registration", "r")
+                val aircraftType = optSafeString(item, "t", "type", "aircraftType", "model")
+                val airlineName = optSafeString(item, "airline", "airlineName", "operator", "ownOp")
+                val routeObj = item.optJSONObject("route")
+                val destObj = item.optJSONObject("destination") ?: routeObj?.optJSONObject("destination")
+                val origObj = item.optJSONObject("origin") ?: routeObj?.optJSONObject("origin")
+
+                val originCode = optSafeString(item, "originCode", "originIata", "origin")
+                    ?: origObj?.let { optSafeString(it, "iata", "icao", "code") }
+                val originName = optSafeString(item, "originName", "originCity")
+                    ?: origObj?.let { optSafeString(it, "city", "name") }
+                val destCode = optSafeString(item, "destCode", "destIata", "destination")
+                    ?: destObj?.let { optSafeString(it, "iata", "icao", "code") }
+                val destName = optSafeString(item, "destName", "destCity")
+                    ?: destObj?.let { optSafeString(it, "city", "name") }
+                val destLat = (optSafeDouble(item, "destLat")
+                    ?: destObj?.let { optSafeDouble(it, "lat") })?.takeIf { it in -90.0..90.0 }
+                val destLon = (optSafeDouble(item, "destLon")
+                    ?: destObj?.let { optSafeDouble(it, "lon") })?.takeIf { it in -180.0..180.0 }
+                val destDistanceNm = optSafeDouble(item, "destDistanceNm", "destDistNm")
+                    ?: destObj?.let { optSafeDouble(it, "distanceNm") }
+                val destLocalTime = optSafeString(item, "destLocalTime")
+                    ?: destObj?.let { optSafeString(it, "localTime") }
 
                 aircraftList.add(
                     RadioAircraft(
@@ -204,102 +287,39 @@ class RadioDebugClient {
                         nacP = nacP,
                         messages = msgCount,
                         seenSec = seen,
-                        rssiDb = rssi
+                        rssiDb = rssi,
+                        isOnGround = isOnGround,
+                        registration = registration,
+                        aircraftType = aircraftType,
+                        airlineName = airlineName,
+                        originCode = originCode,
+                        originName = originName,
+                        destCode = destCode,
+                        destName = destName,
+                        destLat = destLat,
+                        destLon = destLon,
+                        destDistanceNm = destDistanceNm,
+                        destLocalTime = destLocalTime
                     )
                 )
             }
+        }
+
+        val retainedJson = when {
+            !includeRawJson -> ""
+            rawJson.length > MAX_RETAINED_RAW_JSON_CHARS ->
+                rawJson.substring(0, MAX_RETAINED_RAW_JSON_CHARS) +
+                    "\n… [truncated preview to ${MAX_RETAINED_RAW_JSON_CHARS} chars of ${rawJson.length} total]"
+            else -> rawJson
         }
 
         return RadioDebugSnapshot(
             now = now,
             totalMessages = messages,
             aircraft = aircraftList,
-            rawJson = rawJson,
+            rawJson = retainedJson,
             fetchTimestampMillis = System.currentTimeMillis(),
             sourceUrl = sourceUrl
-        )
-    }
-
-    /**
-     * Generates active simulated radar aircraft positioned realistically around the given center location.
-     */
-    fun generateSimulatedSnapshot(
-        centerLat: Double,
-        centerLon: Double,
-        radiusMiles: Double
-    ): RadioDebugSnapshot {
-        val nowSec = System.currentTimeMillis() / 1000.0
-        val t = nowSec % 360.0
-
-        val acConfigs = listOf(
-            Triple("A4B821", "UAL245", 285.0 to 18000),
-            Triple("A10F4E", "SWA182", 110.0 to 8500),
-            Triple("A99C23", "DAL914", 45.0 to 31000),
-            Triple("A6D3B8", "AAL430", 210.0 to 4200),
-            Triple("A5E712", "SKY77", 330.0 to 2400)
-        )
-
-        val nmToDegLat = 1.0 / 60.0
-        val nmToDegLon = 1.0 / (60.0 * kotlin.math.cos(Math.toRadians(centerLat)).coerceAtLeast(0.1))
-
-        val list = acConfigs.mapIndexed { index, (hex, callsign, headingAndAlt) ->
-            val (baseHdg, alt) = headingAndAlt
-            val orbitRadiusNm = (radiusMiles * (0.35 + (index * 0.14))).coerceIn(1.5, radiusMiles * 0.95)
-            val orbitAngleRad = Math.toRadians((t * (1.2 + index * 0.3) + index * 72.0) % 360.0)
-
-            val dLat = (orbitRadiusNm * kotlin.math.cos(orbitAngleRad)) * nmToDegLat
-            val dLon = (orbitRadiusNm * kotlin.math.sin(orbitAngleRad)) * nmToDegLon
-            val heading = (Math.toDegrees(orbitAngleRad) + 90.0) % 360.0
-
-            RadioAircraft(
-                hex = hex,
-                flight = callsign,
-                altBaro = alt,
-                altGeom = alt + 80,
-                groundSpeedKt = 220.0 + (index * 45),
-                trackDeg = heading,
-                baroRateFpm = if (index % 2 == 0) -450 else 600,
-                squawk = "1200",
-                emergency = if (index == 4) "none" else null,
-                category = "A3",
-                lat = centerLat + dLat,
-                lon = centerLon + dLon,
-                nic = 8,
-                rcMeters = 186,
-                seenPosSec = 0.5,
-                version = 2,
-                nacP = 9,
-                messages = 1420L + index * 210,
-                seenSec = 0.3,
-                rssiDb = -18.5 + (index * 2.1)
-            )
-        }
-
-        val json = JSONObject().apply {
-            put("now", nowSec)
-            put("messages", 8450)
-            val arr = org.json.JSONArray()
-            list.forEach { ac ->
-                arr.put(JSONObject().apply {
-                    put("hex", ac.hex)
-                    put("flight", ac.flight)
-                    put("lat", ac.lat)
-                    put("lon", ac.lon)
-                    put("alt_baro", ac.altBaro)
-                    put("track", ac.trackDeg)
-                    put("gs", ac.groundSpeedKt)
-                })
-            }
-            put("aircraft", arr)
-        }
-
-        return RadioDebugSnapshot(
-            now = nowSec,
-            totalMessages = 8450L,
-            aircraft = list,
-            rawJson = json.toString(),
-            fetchTimestampMillis = System.currentTimeMillis(),
-            sourceUrl = "simulated://traffic"
         )
     }
 }

@@ -26,13 +26,18 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.skylight.ui.AppScreen
@@ -65,6 +70,21 @@ fun SkylightControlApp(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val nearbyPermissionsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -97,10 +117,13 @@ fun SkylightControlApp(
         }
     }
 
+    val hideBottomBar = uiState.currentScreen == AppScreen.LIVE_RADAR && uiState.isRadarFullScreen
+
     Scaffold(
         containerColor = ObsidianBlack,
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
+            if (!hideBottomBar) {
             NavigationBar(
                 containerColor = DeepSpaceSurface,
                 contentColor = TelemetryCyan,
@@ -122,7 +145,7 @@ fun SkylightControlApp(
                             contentDescription = "Control Panel"
                         )
                     },
-                    label = { Text("Control") },
+                    label = { Text("Control", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = ObsidianBlack,
                         selectedTextColor = TelemetryCyan,
@@ -141,7 +164,7 @@ fun SkylightControlApp(
                             contentDescription = "Live Preview"
                         )
                     },
-                    label = { Text("Live Preview") },
+                    label = { Text("Live Preview", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = ObsidianBlack,
                         selectedTextColor = TelemetryCyan,
@@ -160,7 +183,7 @@ fun SkylightControlApp(
                             contentDescription = "Radio Debug"
                         )
                     },
-                    label = { Text("Radio Debug") },
+                    label = { Text("Radio Debug", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = ObsidianBlack,
                         selectedTextColor = TelemetryCyan,
@@ -170,6 +193,7 @@ fun SkylightControlApp(
                     ),
                     modifier = Modifier.testTag("nav_tab_radio_debug")
                 )
+            }
             }
         }
     ) { innerPadding ->
@@ -186,6 +210,7 @@ fun SkylightControlApp(
                     onSearchLocation = viewModel::searchLocation,
                     onSetPreciseLocation = viewModel::setPreciseLocation,
                     onShowFeedback = viewModel::setFeedbackMessage,
+                    onDismissFeedback = viewModel::clearFeedbackMessage,
                     onImportAirport = viewModel::importAirportRunways,
                     onSaveProfile = viewModel::saveCurrentProfile,
                     onSwitchProfile = viewModel::switchToProfile,
@@ -209,6 +234,9 @@ fun SkylightControlApp(
                     onTogglePolling = viewModel::toggleRadarPolling,
                     onToggleFeedSource = viewModel::toggleFeedSource,
                     onToggleMirror = viewModel::toggleMirrorX,
+                    onRetryFeed = viewModel::fetchLiveRadarFeed,
+                    onUpdateConfig = viewModel::updateConfig,
+                    onToggleFullScreen = { viewModel.setRadarFullScreen(!uiState.isRadarFullScreen) },
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
