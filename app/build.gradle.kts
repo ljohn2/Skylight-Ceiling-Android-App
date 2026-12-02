@@ -11,7 +11,7 @@ android {
         applicationId = "com.aistudio.skylight.rpkxqm"
         minSdk = 24
         targetSdk = 36
-        versionCode = 14
+        versionCode = 16
         versionName = "14.0"
     }
 
