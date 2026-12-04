@@ -1,6 +1,15 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+}
+
+val keystoreProps = Properties().apply {
+    val propsFile = rootProject.file("keystore.properties")
+    if (propsFile.isFile) {
+        propsFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -11,18 +20,24 @@ android {
         applicationId = "com.aistudio.skylight.rpkxqm"
         minSdk = 24
         targetSdk = 36
-        versionCode = 17
-        versionName = "15.0"
+        versionCode = 18
+        versionName = "15.1"
     }
 
     signingConfigs {
         create("release") {
-            val keystorePath = System.getenv("KEYSTORE_PATH")
+            val keystorePath = keystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+                ?: System.getenv("KEYSTORE_PATH")
             if (keystorePath != null) {
-                storeFile = file(keystorePath)
-                storePassword = System.getenv("STORE_PASSWORD")
-                keyAlias = "upload"
-                keyPassword = System.getenv("KEY_PASSWORD")
+                storeFile = rootProject.file(keystorePath)
+                storePassword = keystoreProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+                    ?: System.getenv("STORE_PASSWORD")
+                keyAlias = keystoreProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+                    ?: System.getenv("KEY_ALIAS")
+                    ?: "upload"
+                keyPassword = keystoreProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+                    ?: System.getenv("KEY_PASSWORD")
+                    ?: storePassword
             }
         }
         create("debugConfig") {
