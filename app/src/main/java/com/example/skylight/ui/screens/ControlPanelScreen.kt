@@ -96,6 +96,7 @@ import com.example.skylight.data.PiControlClient
 import com.example.skylight.model.AggregatorPresets
 import com.example.skylight.model.AirportsCatalog
 import com.example.skylight.model.AltitudeUnit
+import com.example.skylight.model.ConfigFeatureKeys
 import com.example.skylight.model.ConstellationsCatalog
 import com.example.skylight.model.DataSourceType
 import com.example.skylight.model.DistanceUnit
@@ -173,6 +174,7 @@ fun ControlPanelScreen(
     onDismissFeedback: () -> Unit = {}
 ) {
     val cfg = uiState.config
+    val caps = uiState.serverCapabilities
     val context = LocalContext.current
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -211,8 +213,13 @@ fun ControlPanelScreen(
                 UrlPreset(label = label, url = saved)
             }
     }
-    val radioUrlPresets = remember(piHost) {
-        RadioUrlPresets.forContext(piHost, RadioPresetTarget.PI_SERVER)
+    val radioUrlPresets = remember(piHost, uiState.piUrl, caps.supportsFileRadioUrl) {
+        RadioUrlPresets.forContext(
+            host = piHost,
+            target = RadioPresetTarget.PI_SERVER,
+            supportsFileRadioUrl = caps.supportsFileRadioUrl,
+            piBaseUrl = uiState.piUrl
+        )
     }
     val apiUrlPresets = remember { AggregatorPresets.PRESETS }
 
@@ -996,6 +1003,33 @@ fun ControlPanelScreen(
                             tag = "toggle_airport_runways"
                         )
 
+                        if (cfg.showAirport && caps.supports(ConfigFeatureKeys.RUNWAY_SIZE_SCALE)) {
+                            LabeledSlider(
+                                label = "Runway Glyph Size",
+                                description = "Scale multiplier for drawn runway geometry.",
+                                valueText = String.format(Locale.US, "%.1f×", cfg.runwaySizeScale),
+                                value = cfg.runwaySizeScale,
+                                onValueChange = { s ->
+                                    onUpdateConfig { it.copy(runwaySizeScale = (s * 10f).roundToInt() / 10f) }
+                                },
+                                valueRange = 0.2f..5.0f,
+                                tag = "runway_size_scale_slider"
+                            )
+                        }
+                        if (cfg.showAirport && caps.supports(ConfigFeatureKeys.AIRPORT_LABEL_SIZE_PX)) {
+                            LabeledSlider(
+                                label = "Airport Label Size",
+                                description = "Font size for the airport code at the runways.",
+                                valueText = "${cfg.airportLabelSizePx} px",
+                                value = cfg.airportLabelSizePx.toFloat(),
+                                onValueChange = { px ->
+                                    onUpdateConfig { it.copy(airportLabelSizePx = px.roundToInt()) }
+                                },
+                                valueRange = 6f..40f,
+                                tag = "airport_label_size_slider"
+                            )
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1092,11 +1126,19 @@ fun ControlPanelScreen(
                                 onUpdateConfig { it.copy(radioUrl = preset.url) }
                             },
                             label = "Receiver Feed URL",
-                            placeholder = "http://localhost:8080/data/aircraft.json",
+                            placeholder = if (caps.supportsFileRadioUrl) {
+                                RadioUrlPresets.DIRECT_FILE_RADIO_URL
+                            } else {
+                                "http://localhost:8080/data/aircraft.json"
+                            },
                             fieldTestTag = "radio_url_input",
                             pickerTestTag = "radio_url_picker_button",
                             showHelperCaption = true,
-                            customHelperText = "Custom feed — expects standard dump1090 or readsb aircraft.json.",
+                            customHelperText = if (caps.supportsFileRadioUrl) {
+                                "Custom feed — supports local file://*.json paths or dump1090 / readsb HTTP URLs."
+                            } else {
+                                "Custom feed — expects standard dump1090 or readsb aircraft.json."
+                            },
                             modifier = Modifier.fillMaxWidth()
                         )
 
@@ -1280,6 +1322,19 @@ fun ControlPanelScreen(
                             onCheckedChange = { v -> onUpdateConfig { it.copy(showHud = v) } },
                             tag = "toggle_show_hud"
                         )
+                        if (cfg.showHud && caps.supports(ConfigFeatureKeys.HUD_TEXT_SIZE_PX)) {
+                            LabeledSlider(
+                                label = "HUD Text Size",
+                                description = "Font size for the on-screen HUD bar on the display.",
+                                valueText = "${cfg.hudTextSizePx} px",
+                                value = cfg.hudTextSizePx.toFloat(),
+                                onValueChange = { px ->
+                                    onUpdateConfig { it.copy(hudTextSizePx = px.roundToInt()) }
+                                },
+                                valueRange = 8f..28f,
+                                tag = "hud_text_size_slider"
+                            )
+                        }
                     }
                 }
 
@@ -1339,6 +1394,20 @@ fun ControlPanelScreen(
                             valueRange = 12f..40f,
                             tag = "glyph_size_slider"
                         )
+
+                        if (caps.supports(ConfigFeatureKeys.FOCUS_TEXT_SIZE_PX)) {
+                            LabeledSlider(
+                                label = "Focus Panel Text Size",
+                                description = "Font size for the bottom-left readout in Focus theme.",
+                                valueText = "${cfg.focusTextSizePx} px",
+                                value = cfg.focusTextSizePx.toFloat(),
+                                onValueChange = { px ->
+                                    onUpdateConfig { it.copy(focusTextSizePx = px.roundToInt()) }
+                                },
+                                valueRange = 16f..64f,
+                                tag = "focus_text_size_slider"
+                            )
+                        }
 
                         LabeledSlider(
                             label = "Flight Trails",
@@ -1412,6 +1481,33 @@ fun ControlPanelScreen(
                                 onValueChange = { n -> onUpdateConfig { it.copy(nearestN = n.roundToInt()) } },
                                 valueRange = 1f..15f,
                                 tag = "nearest_n_slider"
+                            )
+                        }
+
+                        if (caps.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_TITLE_PX)) {
+                            LabeledSlider(
+                                label = "Aircraft Title Size",
+                                description = "Font size for the primary flight name on aircraft labels.",
+                                valueText = "${cfg.aircraftLabelTitlePx} px",
+                                value = cfg.aircraftLabelTitlePx.toFloat(),
+                                onValueChange = { px ->
+                                    onUpdateConfig { it.copy(aircraftLabelTitlePx = px.roundToInt()) }
+                                },
+                                valueRange = 8f..32f,
+                                tag = "aircraft_label_title_slider"
+                            )
+                        }
+                        if (caps.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_SUB_PX)) {
+                            LabeledSlider(
+                                label = "Aircraft Detail Size",
+                                description = "Font size for altitude, speed, and route lines on labels.",
+                                valueText = "${cfg.aircraftLabelSubPx} px",
+                                value = cfg.aircraftLabelSubPx.toFloat(),
+                                onValueChange = { px ->
+                                    onUpdateConfig { it.copy(aircraftLabelSubPx = px.roundToInt()) }
+                                },
+                                valueRange = 7f..28f,
+                                tag = "aircraft_label_sub_slider"
                             )
                         }
 
@@ -1723,6 +1819,32 @@ fun ControlPanelScreen(
                             onCheckedChange = { v -> onUpdateConfig { it.copy(rangeRings = v) } },
                             tag = "toggle_range_rings"
                         )
+                        if (cfg.rangeRings && caps.supports(ConfigFeatureKeys.RANGE_RING_LINE_WIDTH)) {
+                            LabeledSlider(
+                                label = "Range Ring Line Weight",
+                                description = "Stroke thickness of distance rings.",
+                                valueText = String.format(Locale.US, "%.1f px", cfg.rangeRingLineWidth),
+                                value = cfg.rangeRingLineWidth,
+                                onValueChange = { w ->
+                                    onUpdateConfig { it.copy(rangeRingLineWidth = (w * 5f).roundToInt() / 5f) }
+                                },
+                                valueRange = 0f..6f,
+                                tag = "range_ring_line_width_slider"
+                            )
+                        }
+                        if (cfg.rangeRings && caps.supports(ConfigFeatureKeys.RANGE_RING_LABEL_SIZE_PX)) {
+                            LabeledSlider(
+                                label = "Range Ring Label Size",
+                                description = "Font size for distance and elevation ring labels.",
+                                valueText = "${cfg.rangeRingLabelSizePx} px",
+                                value = cfg.rangeRingLabelSizePx.toFloat(),
+                                onValueChange = { px ->
+                                    onUpdateConfig { it.copy(rangeRingLabelSizePx = px.roundToInt()) }
+                                },
+                                valueRange = 6f..28f,
+                                tag = "range_ring_label_size_slider"
+                            )
+                        }
                         ControlToggleRow(
                             label = stringResource(R.string.label_compass),
                             description = "Shows N, E, S, and W around the outer edge.",
@@ -1730,6 +1852,19 @@ fun ControlPanelScreen(
                             onCheckedChange = { v -> onUpdateConfig { it.copy(compass = v) } },
                             tag = "toggle_compass"
                         )
+                        if (cfg.compass && caps.supports(ConfigFeatureKeys.COMPASS_LABEL_SIZE_PX)) {
+                            LabeledSlider(
+                                label = "Compass Label Size",
+                                description = "Font size for N, E, S, and W markers.",
+                                valueText = "${cfg.compassLabelSizePx} px",
+                                value = cfg.compassLabelSizePx.toFloat(),
+                                onValueChange = { px ->
+                                    onUpdateConfig { it.copy(compassLabelSizePx = px.roundToInt()) }
+                                },
+                                valueRange = 6f..40f,
+                                tag = "compass_label_size_slider"
+                            )
+                        }
                         ControlToggleRow(
                             label = stringResource(R.string.label_highlight_emergency),
                             description = "Highlights emergency codes (7500, 7600, 7700) in red.",
@@ -1774,6 +1909,32 @@ fun ControlPanelScreen(
                                 valueRange = -1.0f..2.5f,
                                 tag = "star_label_mag_slider"
                             )
+                            if (caps.supports(ConfigFeatureKeys.STAR_SIZE_SCALE)) {
+                                LabeledSlider(
+                                    label = "Star Glyph Size",
+                                    description = "Size multiplier for plotted stars.",
+                                    valueText = String.format(Locale.US, "%.1f×", cfg.starSizeScale),
+                                    value = cfg.starSizeScale,
+                                    onValueChange = { s ->
+                                        onUpdateConfig { it.copy(starSizeScale = (s * 10f).roundToInt() / 10f) }
+                                    },
+                                    valueRange = 0.2f..5.0f,
+                                    tag = "star_size_scale_slider"
+                                )
+                            }
+                            if (caps.supports(ConfigFeatureKeys.CONSTELLATION_LINE_WIDTH)) {
+                                LabeledSlider(
+                                    label = "Constellation Line Weight",
+                                    description = "Stroke thickness of constellation lines.",
+                                    valueText = String.format(Locale.US, "%.1f px", cfg.constellationLineWidth),
+                                    value = cfg.constellationLineWidth,
+                                    onValueChange = { w ->
+                                        onUpdateConfig { it.copy(constellationLineWidth = (w * 5f).roundToInt() / 5f) }
+                                    },
+                                    valueRange = 0f..6f,
+                                    tag = "constellation_line_width_slider"
+                                )
+                            }
 
                             Text(
                                 text = "Constellations",
@@ -1820,6 +1981,32 @@ fun ControlPanelScreen(
                             onCheckedChange = { v -> onUpdateConfig { it.copy(showPlanets = v) } },
                             tag = "control_toggle_planets"
                         )
+                        if (cfg.showPlanets && caps.supports(ConfigFeatureKeys.PLANET_SIZE_SCALE)) {
+                            LabeledSlider(
+                                label = "Planet Glyph Size",
+                                description = "Size multiplier for plotted planets.",
+                                valueText = String.format(Locale.US, "%.1f×", cfg.planetSizeScale),
+                                value = cfg.planetSizeScale,
+                                onValueChange = { s ->
+                                    onUpdateConfig { it.copy(planetSizeScale = (s * 10f).roundToInt() / 10f) }
+                                },
+                                valueRange = 0.2f..5.0f,
+                                tag = "planet_size_scale_slider"
+                            )
+                        }
+                        if (caps.supports(ConfigFeatureKeys.SKY_LABEL_SIZE_PX)) {
+                            LabeledSlider(
+                                label = "Sky Label Size",
+                                description = "Font size for star, planet, and satellite labels.",
+                                valueText = "${cfg.skyLabelSizePx} px",
+                                value = cfg.skyLabelSizePx.toFloat(),
+                                onValueChange = { px ->
+                                    onUpdateConfig { it.copy(skyLabelSizePx = px.roundToInt()) }
+                                },
+                                valueRange = 6f..24f,
+                                tag = "sky_label_size_slider"
+                            )
+                        }
                         ControlToggleRow(
                             label = stringResource(R.string.label_satellites),
                             description = "Tracks the ISS and bright visible satellites overhead.",
@@ -1896,15 +2083,21 @@ fun ControlPanelScreen(
                 item(key = "section_system") {
                     ControlSectionCard(
                         title = "SYSTEM",
-                        subtitle = "Privacy preferences and reset options."
+                        subtitle = if (caps.supportsTelemetry) {
+                            "Privacy preferences and reset options."
+                        } else {
+                            "Reset options."
+                        }
                     ) {
-                        ControlToggleRow(
-                            label = stringResource(R.string.label_telemetry_ping),
-                            description = "Sends one anonymous daily ping to help track Skylight adoption.",
-                            checked = cfg.telemetry,
-                            onCheckedChange = { v -> onUpdateConfig { it.copy(telemetry = v) } },
-                            tag = "toggle_telemetry_ping"
-                        )
+                        if (caps.supportsTelemetry) {
+                            ControlToggleRow(
+                                label = stringResource(R.string.label_telemetry_ping),
+                                description = "Sends one anonymous daily ping to help track Skylight adoption.",
+                                checked = cfg.telemetry,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(telemetry = v) } },
+                                tag = "toggle_telemetry_ping"
+                            )
+                        }
 
                         OutlinedButton(
                             onClick = onResetConfig,

@@ -16,6 +16,7 @@ import com.example.skylight.model.LocationProfile
 import com.example.skylight.model.PiSourceStatus
 import com.example.skylight.model.RadioAircraft
 import com.example.skylight.model.RadioDebugSnapshot
+import com.example.skylight.model.ServerCapabilities
 import com.example.skylight.model.SkylightConfig
 import com.example.skylight.model.TrailPoint
 import com.example.skylight.util.SkyPoint
@@ -57,6 +58,7 @@ data class SkylightControlUiState(
     val isSyncing: Boolean = false,
     val status: PiSourceStatus = PiSourceStatus(),
     val config: SkylightConfig = SkylightConfig(),
+    val serverCapabilities: ServerCapabilities = ServerCapabilities(),
     val piConnectionMessage: String? = null,
     val feedbackMessage: String? = null,
     val debugMode: DebugSourceMode = DebugSourceMode.RADIO_DUMP,
@@ -122,16 +124,18 @@ class SkylightViewModel(
         }
     }
 
+    private val initialConfig: SkylightConfig = loadCachedConfig()
+    private val initialCapabilities: ServerCapabilities = loadCachedCapabilities()
+    private var lastSyncedConfig: SkylightConfig = initialConfig
+
     private val initialRadioUrl: String = run {
         val saved = prefs.getString("radio_url", null)?.trim()
-        if (!saved.isNullOrBlank()) {
+        if (!saved.isNullOrBlank() && !saved.startsWith("file:", ignoreCase = true)) {
             saved
         } else {
-            RadioDebugClient.deriveRadioUrl(initialPiUrl)
+            resolvePhoneRadioUrl(initialConfig.radioUrl, initialPiUrl)
         }
     }
-
-    private val initialConfig: SkylightConfig = loadCachedConfig()
 
     private fun loadCachedConfig(): SkylightConfig {
         return try {
@@ -155,6 +159,38 @@ class SkylightViewModel(
         }
     }
 
+    private fun loadCachedCapabilities(): ServerCapabilities {
+        return try {
+            val raw = prefs.getString("cached_server_capabilities_json", null)
+            if (!raw.isNullOrBlank()) {
+                PiControlClient.parseCapabilitiesJson(JSONObject(raw))
+            } else {
+                ServerCapabilities()
+            }
+        } catch (_: Exception) {
+            ServerCapabilities()
+        }
+    }
+
+    private fun persistCapabilities(capabilities: ServerCapabilities) {
+        try {
+            prefs.edit {
+                putString(
+                    "cached_server_capabilities_json",
+                    PiControlClient.capabilitiesToJson(capabilities).toString()
+                )
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun persistRadioUrl(url: String) {
+        try {
+            prefs.edit { putString("radio_url", url) }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun clearTrails() {
         trailHistory.clear()
         trailLastSeenMillis.clear()
@@ -170,12 +206,17 @@ class SkylightViewModel(
     }
 
     /**
-     * Resolves a Pi-local radio URL (e.g., http://localhost:8080/data/aircraft.json)
-     * to a phone-reachable LAN URL by substituting the Pi's host when needed.
+     * Resolves a Pi-local radio URL (e.g., `file:///run/dump1090-fa/aircraft.json` or
+     * `http://localhost:8080/data/aircraft.json`) to a phone-reachable LAN URL.
+     * For `file://` URLs (where the Pi reads dump1090 directly without a `:8080` HTTP wrapper),
+     * routes the phone to the Pi server's `/api/aircraft` endpoint.
      */
     private fun resolvePhoneRadioUrl(configRadioUrl: String, piUrl: String): String {
         val trimmed = configRadioUrl.trim()
         if (trimmed.isBlank()) return RadioDebugClient.deriveRadioUrl(piUrl)
+        if (trimmed.startsWith("file:", ignoreCase = true)) {
+            return "${client.normalizeBaseUrl(piUrl)}/api/aircraft"
+        }
         return try {
             val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
                 trimmed
@@ -208,6 +249,7 @@ class SkylightViewModel(
             piUrl = initialPiUrl,
             savedUrls = loadSavedUrls(),
             config = initialConfig,
+            serverCapabilities = initialCapabilities,
             radioUrl = initialRadioUrl,
             webFeedUrl = deriveWebFeedUrl(initialConfig, 25.0)
         )
@@ -241,13 +283,19 @@ class SkylightViewModel(
                         pollTick++
                         if (pollTick % 3 == 0 && patchConfigJob?.isActive != true) {
                             val revBefore = configRevision
-                            val remoteCfg = client.fetchConfig(url)
-                            if (remoteCfg != null && revBefore == configRevision && _uiState.value.piUrl == url) {
+                            val remoteResult = client.fetchConfigWithCapabilities(url)
+                            if (remoteResult != null && revBefore == configRevision && _uiState.value.piUrl == url) {
+                                val remoteCfg = remoteResult.config
+                                val remoteCaps = remoteResult.capabilities
+                                lastSyncedConfig = remoteCfg
                                 persistConfig(remoteCfg)
+                                persistCapabilities(remoteCaps)
                                 val resolvedRadio = resolvePhoneRadioUrl(remoteCfg.radioUrl, url)
+                                persistRadioUrl(resolvedRadio)
                                 _uiState.update {
                                     it.copy(
                                         config = remoteCfg,
+                                        serverCapabilities = remoteCaps,
                                         radioUrl = resolvedRadio,
                                         webFeedUrl = deriveWebFeedUrl(remoteCfg, it.radarZoomMiles)
                                     )
@@ -358,11 +406,14 @@ class SkylightViewModel(
 
     fun setPiUrl(url: String) {
         val clean = url.trim()
+        val prevUrl = _uiState.value.piUrl
+        val urlChanged = !client.normalizeBaseUrl(clean).equals(client.normalizeBaseUrl(prevUrl), ignoreCase = true)
         val derivedRadio = resolvePhoneRadioUrl(_uiState.value.config.radioUrl, clean)
         _uiState.update {
             it.copy(
                 piUrl = clean,
                 radioUrl = derivedRadio,
+                serverCapabilities = if (urlChanged) ServerCapabilities() else it.serverCapabilities,
                 piConnectionMessage = null
             )
         }
@@ -386,20 +437,26 @@ class SkylightViewModel(
         syncPiJob = viewModelScope.launch {
             try {
                 _uiState.update { it.copy(isSyncing = true, piConnectionMessage = null) }
-                val remoteCfg = client.fetchConfig(url)
+                val remoteResult = client.fetchConfigWithCapabilities(url)
                 if (!isActive || gen != syncGeneration || _uiState.value.piUrl != url) return@launch
 
-                if (remoteCfg != null) {
+                if (remoteResult != null) {
+                    val remoteCfg = remoteResult.config
+                    val remoteCaps = remoteResult.capabilities
                     val remoteStatus = client.fetchStatus(url)
                     if (!isActive || gen != syncGeneration || _uiState.value.piUrl != url) return@launch
 
                     val resolvedRadio = resolvePhoneRadioUrl(remoteCfg.radioUrl, url)
+                    lastSyncedConfig = remoteCfg
                     persistConfig(remoteCfg)
+                    persistCapabilities(remoteCaps)
+                    persistRadioUrl(resolvedRadio)
                     _uiState.update {
                         it.copy(
                             piConnected = true,
                             isSyncing = false,
                             config = remoteCfg,
+                            serverCapabilities = remoteCaps,
                             radioUrl = resolvedRadio,
                             webFeedUrl = deriveWebFeedUrl(remoteCfg, it.radarZoomMiles),
                             status = remoteStatus ?: it.status,
@@ -492,16 +549,21 @@ class SkylightViewModel(
             patchConfigMutex.lock()
             try {
                 if (rev != configRevision) return@launch
-                val latestUrl = _uiState.value.piUrl
-                val latestCfg = _uiState.value.config
-                val synced = client.patchConfig(latestUrl, latestCfg)
-                if (synced != null && rev == configRevision) {
-                    persistConfig(synced)
+                val currentState = _uiState.value
+                val latestUrl = currentState.piUrl
+                val latestCfg = currentState.config
+                val latestCaps = currentState.serverCapabilities
+                val syncedResult = client.patchConfigDiff(latestUrl, lastSyncedConfig, latestCfg, latestCaps)
+                if (syncedResult != null && rev == configRevision) {
+                    lastSyncedConfig = syncedResult.config
+                    persistConfig(syncedResult.config)
+                    persistCapabilities(syncedResult.capabilities)
                     _uiState.update {
                         it.copy(
                             piConnected = true,
-                            config = synced,
-                            webFeedUrl = deriveWebFeedUrl(synced, it.radarZoomMiles)
+                            config = syncedResult.config,
+                            serverCapabilities = syncedResult.capabilities,
+                            webFeedUrl = deriveWebFeedUrl(syncedResult.config, it.radarZoomMiles)
                         )
                     }
                 }
@@ -699,16 +761,24 @@ class SkylightViewModel(
     fun resetConfig() {
         viewModelScope.launch {
             val url = _uiState.value.piUrl
-            val remoteReset = client.resetConfigOnPi(url)
-            val fresh = remoteReset ?: SkylightConfig()
+            val remoteReset = client.resetConfigWithCapabilities(url)
+            val fresh = remoteReset?.config ?: SkylightConfig()
+            val caps = remoteReset?.capabilities ?: _uiState.value.serverCapabilities
             configRevision++
             patchConfigJob?.cancel()
+            lastSyncedConfig = fresh
             persistConfig(fresh)
+            if (remoteReset != null) {
+                persistCapabilities(caps)
+            }
+            val resolvedRadio = resolvePhoneRadioUrl(fresh.radioUrl, url)
+            persistRadioUrl(resolvedRadio)
             clearTrails()
             _uiState.update {
                 it.copy(
                     config = fresh,
-                    radioUrl = resolvePhoneRadioUrl(fresh.radioUrl, url),
+                    serverCapabilities = caps,
+                    radioUrl = resolvedRadio,
                     webFeedUrl = deriveWebFeedUrl(fresh, it.radarZoomMiles),
                     aircraftTrails = emptyMap()
                 )

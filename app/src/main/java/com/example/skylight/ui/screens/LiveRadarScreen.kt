@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.withRotation
 import com.example.skylight.R
 import com.example.skylight.model.AltitudeUnit
+import com.example.skylight.model.ConfigFeatureKeys
 import com.example.skylight.model.DistanceUnit
 import com.example.skylight.model.LabelDensity
 import com.example.skylight.model.LocationDisplay
@@ -175,7 +176,14 @@ private class ProjectedTargetHolder {
 private class RadarPaints(
     density: Float,
     glyphScale: Float,
-    palette: ResolvedPalette
+    palette: ResolvedPalette,
+    rangeRingLabelScale: Float = 1f,
+    hudTextScale: Float = 1f,
+    compassLabelScale: Float = 1f,
+    airportLabelScale: Float = 1f,
+    aircraftTitleScale: Float = 1f,
+    aircraftSubScale: Float = 1f,
+    skyLabelScale: Float = 1f
 ) {
     private val labelScale = (0.88f + 0.24f * glyphScale).coerceIn(0.85f, 1.38f)
     val pillRect = RectF()
@@ -184,27 +192,27 @@ private class RadarPaints(
 
     val rangePaint = Paint().apply {
         color = palette.text.copy(alpha = 0.78f).toArgb()
-        textSize = 10.5f * density
+        textSize = 10.5f * density * rangeRingLabelScale
         isAntiAlias = true
         textAlign = Paint.Align.LEFT
     }
     val hudPaint = Paint().apply {
         color = TelemetryCyan.copy(alpha = 0.85f).toArgb()
-        textSize = 9.5f * density
+        textSize = 9.5f * density * hudTextScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
         textAlign = Paint.Align.LEFT
     }
     val cardinalPaint = Paint().apply {
         color = TelemetryCyan.toArgb()
-        textSize = 12.5f * density
+        textSize = 12.5f * density * compassLabelScale
         isFakeBoldText = true
         isAntiAlias = true
         textAlign = Paint.Align.CENTER
     }
     val runwayLabelPaint = Paint().apply {
         color = TelemetryCyan.copy(alpha = 0.9f).toArgb()
-        textSize = 9.5f * density
+        textSize = 9.5f * density * airportLabelScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
         isFakeBoldText = true
@@ -212,47 +220,47 @@ private class RadarPaints(
     }
     val aircraftLabelPaint = Paint().apply {
         color = palette.text.toArgb()
-        textSize = 11.5f * density * labelScale
+        textSize = 11.5f * density * labelScale * aircraftTitleScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
         isFakeBoldText = true
     }
     val aircraftSubLabelPaint = Paint().apply {
         color = AltitudeSkyBlue.toArgb()
-        textSize = 9.5f * density * labelScale
+        textSize = 9.5f * density * labelScale * aircraftSubScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
     }
     val selectedAircraftLabelPaint = Paint().apply {
         color = Color.White.toArgb()
-        textSize = 12.5f * density * labelScale
+        textSize = 12.5f * density * labelScale * aircraftTitleScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
         isFakeBoldText = true
     }
     val starLabelPaint = Paint().apply {
         color = Color(0xFFD6E4FF).toArgb()
-        textSize = 9.5f * density * (0.9f + 0.15f * glyphScale).coerceIn(0.85f, 1.25f)
+        textSize = 9.5f * density * (0.9f + 0.15f * glyphScale).coerceIn(0.85f, 1.25f) * skyLabelScale
         isAntiAlias = true
         typeface = Typeface.SANS_SERIF
     }
     val planetLabelPaint = Paint().apply {
         color = Color(0xFFFFE7B8).toArgb()
-        textSize = 11f * density * labelScale
+        textSize = 11f * density * labelScale * skyLabelScale
         isAntiAlias = true
         typeface = Typeface.SANS_SERIF
         isFakeBoldText = true
     }
     val satelliteLabelPaint = Paint().apply {
         color = Color(0xFF86EFAC).toArgb()
-        textSize = 10.5f * density * labelScale
+        textSize = 10.5f * density * labelScale * skyLabelScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
         isFakeBoldText = true
     }
     val issLabelPaint = Paint().apply {
         color = Color(0xFFFFD166).toArgb()
-        textSize = 11.5f * density * labelScale
+        textSize = 11.5f * density * labelScale * skyLabelScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
         isFakeBoldText = true
@@ -308,6 +316,7 @@ fun LiveRadarScreen(
     }
 
     val cfg = uiState.config
+    val caps = uiState.serverCapabilities
     val homeLat = cfg.centerLat
     val homeLon = cfg.centerLon
     val zoomMiles = uiState.radarZoomMiles
@@ -411,8 +420,67 @@ fun LiveRadarScreen(
     }
 
     val density = LocalDensity.current
-    val radarPaints = remember(density.density, glyphScale, resolvedPalette) {
-        RadarPaints(density.density, glyphScale, resolvedPalette)
+    val rangeRingLabelScale = if (caps.supports(ConfigFeatureKeys.RANGE_RING_LABEL_SIZE_PX)) {
+        (cfg.rangeRingLabelSizePx / 9f).coerceIn(0.6f, 2.5f)
+    } else 1f
+    val hudTextScale = if (caps.supports(ConfigFeatureKeys.HUD_TEXT_SIZE_PX)) {
+        (cfg.hudTextSizePx / 12f).coerceIn(0.6f, 2.2f)
+    } else 1f
+    val compassLabelScale = if (caps.supports(ConfigFeatureKeys.COMPASS_LABEL_SIZE_PX)) {
+        (cfg.compassLabelSizePx / 12f).coerceIn(0.5f, 2.5f)
+    } else 1f
+    val airportLabelScale = if (caps.supports(ConfigFeatureKeys.AIRPORT_LABEL_SIZE_PX)) {
+        (cfg.airportLabelSizePx / 13f).coerceIn(0.5f, 2.5f)
+    } else 1f
+    val aircraftTitleScale = if (caps.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_TITLE_PX)) {
+        (cfg.aircraftLabelTitlePx / 14f).coerceIn(0.55f, 2.2f)
+    } else 1f
+    val aircraftSubScale = if (caps.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_SUB_PX)) {
+        (cfg.aircraftLabelSubPx / 11f).coerceIn(0.6f, 2.2f)
+    } else 1f
+    val skyLabelScale = if (caps.supports(ConfigFeatureKeys.SKY_LABEL_SIZE_PX)) {
+        (cfg.skyLabelSizePx / 10f).coerceIn(0.6f, 2.2f)
+    } else 1f
+    val rangeRingWeightScale = if (caps.supports(ConfigFeatureKeys.RANGE_RING_LINE_WIDTH)) {
+        cfg.rangeRingLineWidth.coerceIn(0f, 6f)
+    } else 1f
+    val starSizeScale = if (caps.supports(ConfigFeatureKeys.STAR_SIZE_SCALE)) {
+        cfg.starSizeScale.coerceIn(0.2f, 5f)
+    } else 1f
+    val constellationLineWeight = if (caps.supports(ConfigFeatureKeys.CONSTELLATION_LINE_WIDTH)) {
+        cfg.constellationLineWidth.coerceIn(0f, 6f)
+    } else 1f
+    val planetSizeScale = if (caps.supports(ConfigFeatureKeys.PLANET_SIZE_SCALE)) {
+        cfg.planetSizeScale.coerceIn(0.2f, 5f)
+    } else 1f
+    val runwaySizeScale = if (caps.supports(ConfigFeatureKeys.RUNWAY_SIZE_SCALE)) {
+        cfg.runwaySizeScale.coerceIn(0.2f, 5f)
+    } else 1f
+
+    val radarPaints = remember(
+        density.density,
+        glyphScale,
+        resolvedPalette,
+        rangeRingLabelScale,
+        hudTextScale,
+        compassLabelScale,
+        airportLabelScale,
+        aircraftTitleScale,
+        aircraftSubScale,
+        skyLabelScale
+    ) {
+        RadarPaints(
+            density = density.density,
+            glyphScale = glyphScale,
+            palette = resolvedPalette,
+            rangeRingLabelScale = rangeRingLabelScale,
+            hudTextScale = hudTextScale,
+            compassLabelScale = compassLabelScale,
+            airportLabelScale = airportLabelScale,
+            aircraftTitleScale = aircraftTitleScale,
+            aircraftSubScale = aircraftSubScale,
+            skyLabelScale = skyLabelScale
+        )
     }
     val targetHolder = remember { ProjectedTargetHolder() }
     val latestZoomMiles by rememberUpdatedState(zoomMiles)
@@ -970,6 +1038,7 @@ fun LiveRadarScreen(
                             mirrorX = mirrorX,
                             mirrorY = mirrorY,
                             gridColor = resolvedPalette.grid,
+                            rangeRingLineWidth = rangeRingWeightScale,
                             paints = radarPaints
                         )
 
@@ -982,6 +1051,8 @@ fun LiveRadarScreen(
                                 skySnapshot = skySnapshot,
                                 starLabelMagLimit = cfg.starLabelMagLimit.toDouble(),
                                 glyphScale = glyphScale,
+                                starSizeScale = starSizeScale,
+                                constellationLineWidth = constellationLineWeight,
                                 canvasCenter = canvasCenter,
                                 radarRadius = radarRadius,
                                 rotationDeg = rotationDeg,
@@ -1041,7 +1112,7 @@ fun LiveRadarScreen(
                                 drawPlanetGlyph(
                                     planet = planet,
                                     pos = pos,
-                                    glyphScale = glyphScale,
+                                    glyphScale = glyphScale * planetSizeScale,
                                     isSelected = selectedSkyBody?.id == planet.id,
                                     paints = radarPaints
                                 )
@@ -1084,6 +1155,7 @@ fun LiveRadarScreen(
                                 rotationDeg = rotationDeg,
                                 mirrorX = mirrorX,
                                 mirrorY = mirrorY,
+                                runwaySizeScale = runwaySizeScale,
                                 paints = radarPaints
                             )
                         }
@@ -1818,6 +1890,8 @@ private fun DrawScope.drawConstellationsAndStars(
     skySnapshot: com.example.skylight.util.SkySnapshot,
     starLabelMagLimit: Double,
     glyphScale: Float,
+    starSizeScale: Float = 1f,
+    constellationLineWidth: Float = 1f,
     canvasCenter: Offset,
     radarRadius: Float,
     rotationDeg: Float,
@@ -1840,21 +1914,23 @@ private fun DrawScope.drawConstellationsAndStars(
     }
 
     // Subtle constellation lines
-    val lineColor = Color(0xFF8FA8FF).copy(alpha = 0.28f)
-    val strokePx = 1.dp.toPx()
-    for (seg in skySnapshot.constellationSegments) {
-        val from = projectedStars[seg.fromId] ?: continue
-        val to = projectedStars[seg.toId] ?: continue
-        drawLine(
-            color = lineColor,
-            start = from,
-            end = to,
-            strokeWidth = strokePx
-        )
+    if (constellationLineWidth > 0f) {
+        val lineColor = Color(0xFF8FA8FF).copy(alpha = 0.28f)
+        val strokePx = constellationLineWidth.dp.toPx()
+        for (seg in skySnapshot.constellationSegments) {
+            val from = projectedStars[seg.fromId] ?: continue
+            val to = projectedStars[seg.toId] ?: continue
+            drawLine(
+                color = lineColor,
+                start = from,
+                end = to,
+                strokeWidth = strokePx
+            )
+        }
     }
 
     // Magnitude-scaled stars
-    val starScale = (0.75f + 0.30f * glyphScale).coerceIn(0.75f, 1.35f)
+    val starScale = (0.75f + 0.30f * glyphScale).coerceIn(0.75f, 1.35f) * starSizeScale
     paints.starLabelPaint.textAlign = Paint.Align.LEFT
     for (star in skySnapshot.stars) {
         val pos = projectedStars[star.id] ?: continue
@@ -2129,14 +2205,17 @@ private fun DrawScope.drawRadarGrid(
     mirrorX: Boolean,
     mirrorY: Boolean,
     gridColor: Color,
+    rangeRingLineWidth: Float = 1f,
     paints: RadarPaints
 ) {
-    drawCircle(
-        color = gridColor,
-        radius = radius,
-        center = center,
-        style = Stroke(width = 1.dp.toPx())
-    )
+    if (rangeRingLineWidth > 0f) {
+        drawCircle(
+            color = gridColor,
+            radius = radius,
+            center = center,
+            style = Stroke(width = (1f * rangeRingLineWidth).dp.toPx())
+        )
+    }
 
     if (showRangeRings) {
         val ringSteps = if (projectionMode == ProjectionMode.SKY) {
@@ -2144,28 +2223,31 @@ private fun DrawScope.drawRadarGrid(
         } else {
             listOf(0.25f, 0.50f, 0.75f)
         }
-        for (step in ringSteps) {
-            val r = radius * step
-            drawCircle(
-                color = gridColor.copy(alpha = 0.55f),
-                radius = r,
-                center = center,
-                style = Stroke(width = 0.75.dp.toPx())
+        if (rangeRingLineWidth > 0f) {
+            val innerStrokePx = (0.75f * rangeRingLineWidth).dp.toPx()
+            for (step in ringSteps) {
+                val r = radius * step
+                drawCircle(
+                    color = gridColor.copy(alpha = 0.55f),
+                    radius = r,
+                    center = center,
+                    style = Stroke(width = innerStrokePx)
+                )
+            }
+
+            drawLine(
+                color = gridColor.copy(alpha = 0.45f),
+                start = Offset(center.x - radius, center.y),
+                end = Offset(center.x + radius, center.y),
+                strokeWidth = innerStrokePx
+            )
+            drawLine(
+                color = gridColor.copy(alpha = 0.45f),
+                start = Offset(center.x, center.y - radius),
+                end = Offset(center.x, center.y + radius),
+                strokeWidth = innerStrokePx
             )
         }
-
-        drawLine(
-            color = gridColor.copy(alpha = 0.45f),
-            start = Offset(center.x - radius, center.y),
-            end = Offset(center.x + radius, center.y),
-            strokeWidth = 0.75.dp.toPx()
-        )
-        drawLine(
-            color = gridColor.copy(alpha = 0.45f),
-            start = Offset(center.x, center.y - radius),
-            end = Offset(center.x, center.y + radius),
-            strokeWidth = 0.75.dp.toPx()
-        )
 
         if (projectionMode == ProjectionMode.SKY) {
             drawContext.canvas.nativeCanvas.drawText(
@@ -2408,10 +2490,12 @@ private fun DrawScope.drawAirportRunways(
     rotationDeg: Float,
     mirrorX: Boolean,
     mirrorY: Boolean,
+    runwaySizeScale: Float = 1f,
     paints: RadarPaints
 ) {
     val labelOffsetUp = 3.dp.toPx()
     val labelOffsetDown = 9.dp.toPx()
+    val strokePx = (2.5f * runwaySizeScale).dp.toPx()
 
     for (rw in runways) {
         val distLe = RadarProjection.distanceNauticalMiles(homeLat, homeLon, rw.leLat, rw.leLon)
@@ -2440,16 +2524,21 @@ private fun DrawScope.drawAirportRunways(
             mirrorY = mirrorY
         )
 
+        val midX = (pLe.x + pHe.x) / 2f
+        val midY = (pLe.y + pHe.y) / 2f
+        val scaledLe = Offset(midX + (pLe.x - midX) * runwaySizeScale, midY + (pLe.y - midY) * runwaySizeScale)
+        val scaledHe = Offset(midX + (pHe.x - midX) * runwaySizeScale, midY + (pHe.y - midY) * runwaySizeScale)
+
         drawLine(
             color = TelemetryCyan.copy(alpha = 0.85f),
-            start = pLe,
-            end = pHe,
-            strokeWidth = 2.5.dp.toPx()
+            start = scaledLe,
+            end = scaledHe,
+            strokeWidth = strokePx
         )
 
         if (maxRangeNm <= 45.0) {
-            drawContext.canvas.nativeCanvas.drawText(rw.leIdent, pLe.x, pLe.y - labelOffsetUp, paints.runwayLabelPaint)
-            drawContext.canvas.nativeCanvas.drawText(rw.heIdent, pHe.x, pHe.y + labelOffsetDown, paints.runwayLabelPaint)
+            drawContext.canvas.nativeCanvas.drawText(rw.leIdent, scaledLe.x, scaledLe.y - labelOffsetUp, paints.runwayLabelPaint)
+            drawContext.canvas.nativeCanvas.drawText(rw.heIdent, scaledHe.x, scaledHe.y + labelOffsetDown, paints.runwayLabelPaint)
         }
     }
 }

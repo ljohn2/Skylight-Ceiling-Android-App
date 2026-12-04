@@ -167,6 +167,56 @@ object ConstellationsCatalog {
     fun defaultMap(): Map<String, Boolean> = ALL.associate { it.id to true }
 }
 
+object ConfigFeatureKeys {
+    const val TELEMETRY = "telemetry"
+    const val AIRCRAFT_LABEL_TITLE_PX = "aircraftLabelTitlePx"
+    const val AIRCRAFT_LABEL_SUB_PX = "aircraftLabelSubPx"
+    const val SKY_LABEL_SIZE_PX = "skyLabelSizePx"
+    const val RANGE_RING_LINE_WIDTH = "rangeRingLineWidth"
+    const val RANGE_RING_LABEL_SIZE_PX = "rangeRingLabelSizePx"
+    const val COMPASS_LABEL_SIZE_PX = "compassLabelSizePx"
+    const val AIRPORT_LABEL_SIZE_PX = "airportLabelSizePx"
+    const val RUNWAY_SIZE_SCALE = "runwaySizeScale"
+    const val HUD_TEXT_SIZE_PX = "hudTextSizePx"
+    const val FOCUS_TEXT_SIZE_PX = "focusTextSizePx"
+    const val STAR_SIZE_SCALE = "starSizeScale"
+    const val CONSTELLATION_LINE_WIDTH = "constellationLineWidth"
+    const val PLANET_SIZE_SCALE = "planetSizeScale"
+
+    val FORK_SLIDER_KEYS: Set<String> = setOf(
+        AIRCRAFT_LABEL_TITLE_PX,
+        AIRCRAFT_LABEL_SUB_PX,
+        SKY_LABEL_SIZE_PX,
+        RANGE_RING_LINE_WIDTH,
+        RANGE_RING_LABEL_SIZE_PX,
+        COMPASS_LABEL_SIZE_PX,
+        AIRPORT_LABEL_SIZE_PX,
+        RUNWAY_SIZE_SCALE,
+        HUD_TEXT_SIZE_PX,
+        FOCUS_TEXT_SIZE_PX,
+        STAR_SIZE_SCALE,
+        CONSTELLATION_LINE_WIDTH,
+        PLANET_SIZE_SCALE
+    )
+}
+
+/**
+ * Per-server capabilities inferred from the connected Pi's `/api/config` JSON keys.
+ * Allows the Android app to seamlessly support both the upstream creator's branch
+ * (which includes `telemetry` and HTTP-only `radioUrl`) and the fork branch
+ * (which removes `telemetry`, adds granular display sliders, and supports `file://` radioUrl).
+ */
+data class ServerCapabilities(
+    val hasSyncedWithServer: Boolean = false,
+    val supportedConfigKeys: Set<String> = emptySet(),
+    val supportsFileRadioUrl: Boolean = false
+) {
+    fun supports(key: String): Boolean = hasSyncedWithServer && key in supportedConfigKeys
+
+    val supportsTelemetry: Boolean
+        get() = supports(ConfigFeatureKeys.TELEMETRY)
+}
+
 data class SkylightConfig(
     // Location & Scope
     val centerLat: Double = 37.6213,
@@ -179,7 +229,7 @@ data class SkylightConfig(
     val radioUrl: String = "http://localhost:8080/data/aircraft.json",
     val apiUrl: String = "https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{r}",
 
-    // Usage Ping
+    // Usage Ping (upstream creator's branch only)
     val telemetry: Boolean = true,
 
     // Calibration & Projection
@@ -212,6 +262,16 @@ data class SkylightConfig(
     // Labels & Units
     val labelDensity: LabelDensity = LabelDensity.ALL,
     val nearestN: Int = 5,
+    val aircraftLabelTitlePx: Int = 14,
+    val aircraftLabelSubPx: Int = 11,
+    val skyLabelSizePx: Int = 10,
+    val rangeRingLineWidth: Float = 1f,
+    val rangeRingLabelSizePx: Int = 9,
+    val compassLabelSizePx: Int = 12,
+    val airportLabelSizePx: Int = 13,
+    val runwaySizeScale: Float = 1f,
+    val hudTextSizePx: Int = 12,
+    val focusTextSizePx: Int = 34,
     val showFields: ShowFields = ShowFields(),
     val nameDisplay: NameDisplay = NameDisplay.FLIGHT,
     val locationDisplay: LocationDisplay = LocationDisplay.NAME,
@@ -239,6 +299,9 @@ data class SkylightConfig(
     val constellations: Map<String, Boolean> = ConstellationsCatalog.defaultMap(),
     val starMagLimit: Float = 2.6f,
     val starLabelMagLimit: Float = 0.3f,
+    val starSizeScale: Float = 1f,
+    val constellationLineWidth: Float = 1f,
+    val planetSizeScale: Float = 1f,
     val skyTimeOffsetMin: Int = 0,
 
     // Window to Elsewhere
@@ -290,36 +353,79 @@ object AggregatorPresets {
 }
 
 object RadioUrlPresets {
+    const val DIRECT_FILE_RADIO_URL = "file:///run/dump1090-fa/aircraft.json"
+
     /**
      * Builds local ADS-B decoder (dump1090 / readsb / tar1090 / SkyAware) aircraft.json presets
-     * with dump1090 always surfaced first as the context-aware default.
+     * with context-aware defaults for both file://-capable Pi servers and HTTP :8080 setups.
      */
     fun forContext(
         host: String,
-        target: RadioPresetTarget
+        target: RadioPresetTarget,
+        supportsFileRadioUrl: Boolean = false,
+        piBaseUrl: String? = null
     ): List<UrlPreset> {
         val cleanHost = host.trim().ifBlank { "skylight.local" }
+        val normalizedPiBase = piBaseUrl?.trim()?.removeSuffix("/")?.removeSuffix("/control")?.removeSuffix("/")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it" }
+            ?: "http://$cleanHost:3000"
+
+        val piDirectFile = UrlPreset(
+            label = "dump1090 (Direct File)",
+            url = DIRECT_FILE_RADIO_URL,
+            description = "Recommended on Raspberry Pi: reads dump1090 directly from /run without a separate :8080 HTTP server.",
+            badge = "DEFAULT",
+            group = "DEFAULT (SKYLIGHT)"
+        )
+        val piServerApi = UrlPreset(
+            label = "Skylight Pi (/api/aircraft)",
+            url = "$normalizedPiBase/api/aircraft",
+            description = "Reads the live decoded feed directly from your Skylight Pi server (works with file:// radio).",
+            badge = if (target == RadioPresetTarget.PHONE_DIRECT && supportsFileRadioUrl) "DEFAULT" else null,
+            group = if (target == RadioPresetTarget.PHONE_DIRECT && supportsFileRadioUrl) {
+                "DEFAULT (SKYLIGHT)"
+            } else {
+                "OTHER DECODERS"
+            }
+        )
         val piLocalhost = UrlPreset(
-            label = "dump1090 (Same Pi)",
+            label = if (supportsFileRadioUrl && target == RadioPresetTarget.PI_SERVER) {
+                "dump1090 (Same Pi :8080)"
+            } else {
+                "dump1090 (Same Pi)"
+            },
             url = "http://localhost:8080/data/aircraft.json",
             description = if (target == RadioPresetTarget.PI_SERVER) {
-                "Recommended when Skylight and dump1090 run on the same Raspberry Pi."
+                if (supportsFileRadioUrl) {
+                    "Legacy HTTP wrapper on port 8080 if dump1090-json.service is still running."
+                } else {
+                    "Recommended when Skylight and dump1090 run on the same Raspberry Pi."
+                }
             } else {
                 "Only works from your phone if port 8080 is forwarded locally."
             },
-            badge = if (target == RadioPresetTarget.PI_SERVER) "DEFAULT" else null,
-            group = if (target == RadioPresetTarget.PI_SERVER) "DEFAULT (SKYLIGHT)" else "OTHER DECODERS"
+            badge = if (target == RadioPresetTarget.PI_SERVER && !supportsFileRadioUrl) "DEFAULT" else null,
+            group = if (target == RadioPresetTarget.PI_SERVER && !supportsFileRadioUrl) {
+                "DEFAULT (SKYLIGHT)"
+            } else {
+                "OTHER DECODERS"
+            }
         )
         val lanDump1090 = UrlPreset(
             label = "dump1090 (Wi-Fi :8080)",
             url = "http://$cleanHost:8080/data/aircraft.json",
             description = if (target == RadioPresetTarget.PHONE_DIRECT) {
-                "Standard dump1090 feed on your Pi, accessed over Wi-Fi."
+                "Standard dump1090 HTTP feed on your Pi over Wi-Fi (requires port 8080 HTTP server)."
             } else {
                 "Use when dump1090 runs on a different device on your Wi-Fi network."
             },
-            badge = if (target == RadioPresetTarget.PHONE_DIRECT) "DEFAULT" else null,
-            group = if (target == RadioPresetTarget.PHONE_DIRECT) "DEFAULT (SKYLIGHT)" else "OTHER DECODERS"
+            badge = if (target == RadioPresetTarget.PHONE_DIRECT && !supportsFileRadioUrl) "DEFAULT" else null,
+            group = if (target == RadioPresetTarget.PHONE_DIRECT && !supportsFileRadioUrl) {
+                "DEFAULT (SKYLIGHT)"
+            } else {
+                "OTHER DECODERS"
+            }
         )
         val otherDecoders = listOf(
             UrlPreset(
@@ -343,8 +449,16 @@ object RadioUrlPresets {
         )
 
         return when (target) {
-            RadioPresetTarget.PI_SERVER -> listOf(piLocalhost, lanDump1090) + otherDecoders
-            RadioPresetTarget.PHONE_DIRECT -> listOf(lanDump1090, piLocalhost) + otherDecoders
+            RadioPresetTarget.PI_SERVER -> if (supportsFileRadioUrl) {
+                listOf(piDirectFile, piLocalhost, lanDump1090) + otherDecoders
+            } else {
+                listOf(piLocalhost, lanDump1090) + otherDecoders
+            }
+            RadioPresetTarget.PHONE_DIRECT -> if (supportsFileRadioUrl) {
+                listOf(piServerApi, lanDump1090, piLocalhost) + otherDecoders
+            } else {
+                listOf(lanDump1090, piServerApi, piLocalhost) + otherDecoders
+            }
         }
     }
 }

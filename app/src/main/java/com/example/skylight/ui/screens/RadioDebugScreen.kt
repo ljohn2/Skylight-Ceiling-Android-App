@@ -145,15 +145,23 @@ fun RadioDebugScreen(
     val onToggleRefresh = if (isRadioDump) onToggleAutoRefresh else onToggleWebFeedAutoRefresh
 
     val piHost = remember(uiState.piUrl) { PiControlClient.extractHost(uiState.piUrl) }
+    val supportsFileRadioUrl = uiState.serverCapabilities.supportsFileRadioUrl
     val activePresets = remember(
         isRadioDump,
         piHost,
+        uiState.piUrl,
+        supportsFileRadioUrl,
         uiState.config.centerLat,
         uiState.config.centerLon,
         uiState.radarZoomMiles
     ) {
         if (isRadioDump) {
-            RadioUrlPresets.forContext(piHost, RadioPresetTarget.PHONE_DIRECT)
+            RadioUrlPresets.forContext(
+                host = piHost,
+                target = RadioPresetTarget.PHONE_DIRECT,
+                supportsFileRadioUrl = supportsFileRadioUrl,
+                piBaseUrl = uiState.piUrl
+            )
         } else {
             AggregatorPresets.PRESETS.map { preset ->
                 preset.copy(
@@ -444,7 +452,11 @@ fun RadioDebugScreen(
                                         onFetch()
                                     },
                                     placeholder = if (isRadioDump) {
-                                        RadioDebugClient.DEFAULT_RADIO_URL
+                                        if (supportsFileRadioUrl) {
+                                            "${uiState.piUrl.trim().removeSuffix("/")}/api/aircraft"
+                                        } else {
+                                            RadioDebugClient.DEFAULT_RADIO_URL
+                                        }
                                     } else {
                                         "https://opendata.adsb.fi/api/v3/lat/.../lon/.../dist/..."
                                     },
@@ -584,6 +596,12 @@ fun RadioDebugScreen(
                             if (isRadioDump && currentUrl.contains("localhost")) {
                                 Text(
                                     text = "Tip: Pick a LAN preset above or use 10.0.2.2:8080 inside an emulator.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MutedSlate
+                                )
+                            } else if (isRadioDump && (currentUrl.contains(":8080") || currentUrl.startsWith("file:", ignoreCase = true))) {
+                                Text(
+                                    text = "Tip: Newer Pi installs read dump1090 via file:// with no :8080 server — pick the Skylight Pi (/api/aircraft) preset above.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MutedSlate
                                 )

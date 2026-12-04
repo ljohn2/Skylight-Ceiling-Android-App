@@ -107,6 +107,10 @@ class RadioDebugClient {
         var lastCode: Int? = null
 
         for (target in targets) {
+            if (target.startsWith("file:", ignoreCase = true)) {
+                lastError = "Local file:// paths are read on the Pi — use the Skylight Pi (/api/aircraft) preset instead."
+                continue
+            }
             val fullUrl = if (!target.startsWith("http://") && !target.startsWith("https://")) {
                 "http://$target"
             } else {
@@ -211,7 +215,12 @@ class RadioDebugClient {
         includeRawJson: Boolean = true
     ): RadioDebugSnapshot {
         val obj = JSONObject(rawJson)
-        val now = optSafeDouble(obj, "now") ?: (System.currentTimeMillis() / 1000.0)
+        val rawNow = optSafeDouble(obj, "now")
+        val now = when {
+            rawNow == null -> System.currentTimeMillis() / 1000.0
+            rawNow > 1e11 -> rawNow / 1000.0
+            else -> rawNow
+        }
         val messages = optSafeLong(obj, "messages") ?: 0L
         val arr = obj.optJSONArray("aircraft") ?: obj.optJSONArray("ac")
         val aircraftList = ArrayList<RadioAircraft>(arr?.length() ?: 0)
@@ -221,13 +230,14 @@ class RadioDebugClient {
                 val item = arr.optJSONObject(i) ?: continue
                 val hex = optSafeString(item, "hex", "icao") ?: continue
                 val flight = optSafeString(item, "flight", "callsign", "r")
-                val rawAltBaroStr = optSafeString(item, "alt_baro", "altitude")
-                val isOnGround = rawAltBaroStr.equals("ground", ignoreCase = true)
-                val altBaro = optSafeInt(item, "alt_baro", "altitude")
-                val altGeom = optSafeInt(item, "alt_geom")
+                val rawAltBaroStr = optSafeString(item, "alt_baro", "altBaro", "altitude")
+                val isOnGround = rawAltBaroStr.equals("ground", ignoreCase = true) ||
+                    item.optBoolean("onGround", false)
+                val altBaro = optSafeInt(item, "alt_baro", "altBaro", "altitude")
+                val altGeom = optSafeInt(item, "alt_geom", "altGeom")
                 val gs = optSafeDouble(item, "gs", "speed")
                 val track = optSafeDouble(item, "track", "heading")
-                val baroRate = optSafeInt(item, "baro_rate")
+                val baroRate = optSafeInt(item, "baro_rate", "baroRate")
                 val squawk = optSafeString(item, "squawk")
                 val emergency = optSafeString(item, "emergency")
                 val category = optSafeString(item, "category")
@@ -235,7 +245,7 @@ class RadioDebugClient {
                 val lon = optSafeDouble(item, "lon")?.takeIf { it in -180.0..180.0 }
                 val nic = optSafeInt(item, "nic")
                 val rc = optSafeInt(item, "rc")
-                val seenPos = optSafeDouble(item, "seen_pos")
+                val seenPos = optSafeDouble(item, "seen_pos", "seenPos")
                 val version = optSafeInt(item, "version")
                 val nacP = optSafeInt(item, "nac_p")
                 val msgCount = optSafeLong(item, "messages")
@@ -243,7 +253,7 @@ class RadioDebugClient {
                 val rssi = optSafeDouble(item, "rssi")
 
                 val registration = optSafeString(item, "reg", "registration", "r")
-                val aircraftType = optSafeString(item, "t", "type", "aircraftType", "model")
+                val aircraftType = optSafeString(item, "typeName", "t", "typeCode", "type", "aircraftType", "model")
                 val airlineName = optSafeString(item, "airline", "airlineName", "operator", "ownOp")
                 val routeObj = item.optJSONObject("route")
                 val destObj = item.optJSONObject("destination") ?: routeObj?.optJSONObject("destination")

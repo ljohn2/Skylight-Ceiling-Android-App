@@ -3,6 +3,7 @@ package com.example.skylight.data
 import com.example.skylight.model.Airport
 import com.example.skylight.model.AirportsCatalog
 import com.example.skylight.model.AltitudeUnit
+import com.example.skylight.model.ConfigFeatureKeys
 import com.example.skylight.model.ConstellationsCatalog
 import com.example.skylight.model.DataSourceType
 import com.example.skylight.model.DistanceUnit
@@ -14,6 +15,7 @@ import com.example.skylight.model.Palette
 import com.example.skylight.model.PiSourceStatus
 import com.example.skylight.model.ProjectionMode
 import com.example.skylight.model.Runway
+import com.example.skylight.model.ServerCapabilities
 import com.example.skylight.model.ShowFields
 import com.example.skylight.model.SkylightConfig
 import com.example.skylight.model.SpeedUnit
@@ -32,6 +34,11 @@ data class GeocodeResult(
     val lon: Double
 )
 
+data class ConfigFetchResult(
+    val config: SkylightConfig,
+    val capabilities: ServerCapabilities
+)
+
 class PiControlClient {
     private val userAgent = "skylight-android-control/14.0"
 
@@ -48,21 +55,54 @@ class PiControlClient {
         }
     }
 
-    suspend fun fetchConfig(piBaseUrl: String): SkylightConfig? = withContext(Dispatchers.IO) {
+    suspend fun fetchConfigWithCapabilities(piBaseUrl: String): ConfigFetchResult? =
+        withContext(Dispatchers.IO) {
+            val base = normalizeBaseUrl(piBaseUrl)
+            try {
+                val json = getJsonObject("$base/api/config") ?: return@withContext null
+                ConfigFetchResult(
+                    config = parseConfigJson(json, SkylightConfig()),
+                    capabilities = extractCapabilities(json)
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    suspend fun fetchConfig(piBaseUrl: String): SkylightConfig? =
+        fetchConfigWithCapabilities(piBaseUrl)?.config
+
+    suspend fun patchConfigDiff(
+        piBaseUrl: String,
+        previous: SkylightConfig,
+        current: SkylightConfig,
+        capabilities: ServerCapabilities
+    ): ConfigFetchResult? = withContext(Dispatchers.IO) {
         val base = normalizeBaseUrl(piBaseUrl)
         try {
-            val json = getJsonObject("$base/api/config") ?: return@withContext null
-            parseConfigJson(json, SkylightConfig())
+            val payload = diffConfigToJson(previous, current, capabilities)
+            if (payload.length() == 0) {
+                return@withContext ConfigFetchResult(current, capabilities)
+            }
+            val response = postJsonObject("$base/api/config", payload) ?: return@withContext null
+            ConfigFetchResult(
+                config = parseConfigJson(response, current),
+                capabilities = extractCapabilities(response)
+            )
         } catch (_: Exception) {
             null
         }
     }
 
-    suspend fun patchConfig(piBaseUrl: String, config: SkylightConfig): SkylightConfig? =
+    suspend fun patchConfig(
+        piBaseUrl: String,
+        config: SkylightConfig,
+        capabilities: ServerCapabilities? = null
+    ): SkylightConfig? =
         withContext(Dispatchers.IO) {
             val base = normalizeBaseUrl(piBaseUrl)
             try {
-                val payload = configToJson(config)
+                val payload = configToJson(config, capabilities)
                 val response = postJsonObject("$base/api/config", payload) ?: return@withContext null
                 parseConfigJson(response, config)
             } catch (_: Exception) {
@@ -70,15 +110,22 @@ class PiControlClient {
             }
         }
 
-    suspend fun resetConfigOnPi(piBaseUrl: String): SkylightConfig? = withContext(Dispatchers.IO) {
-        val base = normalizeBaseUrl(piBaseUrl)
-        try {
-            val response = postJsonObject("$base/api/config/reset", JSONObject()) ?: return@withContext null
-            parseConfigJson(response, SkylightConfig())
-        } catch (_: Exception) {
-            null
+    suspend fun resetConfigWithCapabilities(piBaseUrl: String): ConfigFetchResult? =
+        withContext(Dispatchers.IO) {
+            val base = normalizeBaseUrl(piBaseUrl)
+            try {
+                val response = postJsonObject("$base/api/config/reset", JSONObject()) ?: return@withContext null
+                ConfigFetchResult(
+                    config = parseConfigJson(response, SkylightConfig()),
+                    capabilities = extractCapabilities(response)
+                )
+            } catch (_: Exception) {
+                null
+            }
         }
-    }
+
+    suspend fun resetConfigOnPi(piBaseUrl: String): SkylightConfig? =
+        resetConfigWithCapabilities(piBaseUrl)?.config
 
     suspend fun fetchStatus(piBaseUrl: String): PiSourceStatus? = withContext(Dispatchers.IO) {
         val base = normalizeBaseUrl(piBaseUrl)
@@ -351,6 +398,50 @@ class PiControlClient {
                 .put("runways", rwArr)
         }
 
+        fun extractCapabilities(json: JSONObject): ServerCapabilities {
+            val keys = buildSet {
+                val iter = json.keys()
+                while (iter.hasNext()) {
+                    add(iter.next())
+                }
+            }
+            val hasTelemetry = ConfigFeatureKeys.TELEMETRY in keys
+            val hasForkSliders = ConfigFeatureKeys.FORK_SLIDER_KEYS.any { it in keys }
+            val radioUrlIsFile = json.optString("radioUrl", "").trim().startsWith("file:", ignoreCase = true)
+            val supportsFileRadioUrl = radioUrlIsFile || (!hasTelemetry && hasForkSliders)
+            return ServerCapabilities(
+                hasSyncedWithServer = true,
+                supportedConfigKeys = keys,
+                supportsFileRadioUrl = supportsFileRadioUrl
+            )
+        }
+
+        fun capabilitiesToJson(capabilities: ServerCapabilities): JSONObject {
+            val keysArr = JSONArray()
+            capabilities.supportedConfigKeys.forEach { keysArr.put(it) }
+            return JSONObject()
+                .put("hasSyncedWithServer", capabilities.hasSyncedWithServer)
+                .put("supportedConfigKeys", keysArr)
+                .put("supportsFileRadioUrl", capabilities.supportsFileRadioUrl)
+        }
+
+        fun parseCapabilitiesJson(json: JSONObject): ServerCapabilities {
+            val keysArr = json.optJSONArray("supportedConfigKeys")
+            val keys = buildSet {
+                if (keysArr != null) {
+                    for (i in 0 until keysArr.length()) {
+                        val k = keysArr.optString(i).trim()
+                        if (k.isNotEmpty()) add(k)
+                    }
+                }
+            }
+            return ServerCapabilities(
+                hasSyncedWithServer = json.optBoolean("hasSyncedWithServer", false),
+                supportedConfigKeys = keys,
+                supportsFileRadioUrl = json.optBoolean("supportsFileRadioUrl", false)
+            )
+        }
+
         fun parseConfigJson(json: JSONObject, base: SkylightConfig): SkylightConfig {
             val paletteObj = json.optJSONObject("palette")
             val palette = if (paletteObj != null) {
@@ -451,6 +542,16 @@ class PiControlClient {
                 brightness = json.optDouble("brightness", base.brightness.toDouble()).toFloat(),
                 labelDensity = LabelDensity.fromWire(json.optString("labelDensity", base.labelDensity.wireValue)),
                 nearestN = json.optInt("nearestN", base.nearestN),
+                aircraftLabelTitlePx = json.optInt(ConfigFeatureKeys.AIRCRAFT_LABEL_TITLE_PX, base.aircraftLabelTitlePx),
+                aircraftLabelSubPx = json.optInt(ConfigFeatureKeys.AIRCRAFT_LABEL_SUB_PX, base.aircraftLabelSubPx),
+                skyLabelSizePx = json.optInt(ConfigFeatureKeys.SKY_LABEL_SIZE_PX, base.skyLabelSizePx),
+                rangeRingLineWidth = json.optDouble(ConfigFeatureKeys.RANGE_RING_LINE_WIDTH, base.rangeRingLineWidth.toDouble()).toFloat(),
+                rangeRingLabelSizePx = json.optInt(ConfigFeatureKeys.RANGE_RING_LABEL_SIZE_PX, base.rangeRingLabelSizePx),
+                compassLabelSizePx = json.optInt(ConfigFeatureKeys.COMPASS_LABEL_SIZE_PX, base.compassLabelSizePx),
+                airportLabelSizePx = json.optInt(ConfigFeatureKeys.AIRPORT_LABEL_SIZE_PX, base.airportLabelSizePx),
+                runwaySizeScale = json.optDouble(ConfigFeatureKeys.RUNWAY_SIZE_SCALE, base.runwaySizeScale.toDouble()).toFloat(),
+                hudTextSizePx = json.optInt(ConfigFeatureKeys.HUD_TEXT_SIZE_PX, base.hudTextSizePx),
+                focusTextSizePx = json.optInt(ConfigFeatureKeys.FOCUS_TEXT_SIZE_PX, base.focusTextSizePx),
                 showFields = showFields,
                 nameDisplay = NameDisplay.fromWire(json.optString("nameDisplay", base.nameDisplay.wireValue)),
                 locationDisplay = LocationDisplay.fromWire(json.optString("locationDisplay", base.locationDisplay.wireValue)),
@@ -474,33 +575,36 @@ class PiControlClient {
                 constellations = constellations,
                 starMagLimit = json.optDouble("starMagLimit", base.starMagLimit.toDouble()).toFloat(),
                 starLabelMagLimit = json.optDouble("starLabelMagLimit", base.starLabelMagLimit.toDouble()).toFloat(),
+                starSizeScale = json.optDouble(ConfigFeatureKeys.STAR_SIZE_SCALE, base.starSizeScale.toDouble()).toFloat(),
+                constellationLineWidth = json.optDouble(ConfigFeatureKeys.CONSTELLATION_LINE_WIDTH, base.constellationLineWidth.toDouble()).toFloat(),
+                planetSizeScale = json.optDouble(ConfigFeatureKeys.PLANET_SIZE_SCALE, base.planetSizeScale.toDouble()).toFloat(),
                 skyTimeOffsetMin = json.optInt("skyTimeOffsetMin", base.skyTimeOffsetMin),
                 showDestArc = json.optBoolean("showDestArc", base.showDestArc),
                 showRouteDetail = json.optBoolean("showRouteDetail", base.showRouteDetail)
             )
         }
 
-        fun configToJson(cfg: SkylightConfig): JSONObject {
-            val paletteObj = JSONObject()
-                .put("bg", cfg.palette.bg)
-                .put("glyph", cfg.palette.glyph)
-                .put("trail", cfg.palette.trail)
-                .put("accent", cfg.palette.accent)
-                .put("warn", cfg.palette.warn)
-                .put("grid", cfg.palette.grid)
-                .put("text", cfg.palette.text)
+        private fun paletteToJson(palette: Palette): JSONObject = JSONObject()
+            .put("bg", palette.bg)
+            .put("glyph", palette.glyph)
+            .put("trail", palette.trail)
+            .put("accent", palette.accent)
+            .put("warn", palette.warn)
+            .put("grid", palette.grid)
+            .put("text", palette.text)
 
-            val fieldsObj = JSONObject()
-                .put("name", cfg.showFields.name)
-                .put("type", cfg.showFields.type)
-                .put("altitude", cfg.showFields.altitude)
-                .put("speed", cfg.showFields.speed)
-                .put("verticalRate", cfg.showFields.verticalRate)
-                .put("destination", cfg.showFields.destination)
-                .put("registration", cfg.showFields.registration)
+        private fun showFieldsToJson(showFields: ShowFields): JSONObject = JSONObject()
+            .put("name", showFields.name)
+            .put("type", showFields.type)
+            .put("altitude", showFields.altitude)
+            .put("speed", showFields.speed)
+            .put("verticalRate", showFields.verticalRate)
+            .put("destination", showFields.destination)
+            .put("registration", showFields.registration)
 
+        private fun profilesToJson(profiles: List<LocationProfile>): JSONArray {
             val profilesArr = JSONArray()
-            cfg.locationProfiles.forEach { p ->
+            profiles.forEach { p ->
                 val pObj = JSONObject()
                     .put("id", p.id)
                     .put("name", p.name)
@@ -513,19 +617,191 @@ class PiControlClient {
                 }
                 profilesArr.put(pObj)
             }
+            return profilesArr
+        }
 
+        fun diffConfigToJson(
+            previous: SkylightConfig,
+            current: SkylightConfig,
+            capabilities: ServerCapabilities
+        ): JSONObject {
+            val patch = JSONObject()
+            if (current.centerLat != previous.centerLat) patch.put("centerLat", current.centerLat)
+            if (current.centerLon != previous.centerLon) patch.put("centerLon", current.centerLon)
+            if (current.locationName != previous.locationName) patch.put("locationName", current.locationName)
+            if (current.radiusMiles != previous.radiusMiles) patch.put("radiusMiles", current.radiusMiles)
+            if (current.locationProfiles != previous.locationProfiles) {
+                patch.put("locationProfiles", profilesToJson(current.locationProfiles))
+            }
+            if (current.radioUrl != previous.radioUrl) patch.put("radioUrl", current.radioUrl)
+            if (current.apiUrl != previous.apiUrl) patch.put("apiUrl", current.apiUrl)
+            if (capabilities.supportsTelemetry && current.telemetry != previous.telemetry) {
+                patch.put(ConfigFeatureKeys.TELEMETRY, current.telemetry)
+            }
+            if (current.rotationDeg != previous.rotationDeg) patch.put("rotationDeg", current.rotationDeg.toDouble())
+            if (current.mirrorX != previous.mirrorX) patch.put("mirrorX", current.mirrorX)
+            if (current.mirrorY != previous.mirrorY) patch.put("mirrorY", current.mirrorY)
+            if (current.labelRotationDeg != previous.labelRotationDeg) {
+                patch.put("labelRotationDeg", current.labelRotationDeg.toDouble())
+            }
+            if (current.projectionMode != previous.projectionMode) {
+                patch.put("projectionMode", current.projectionMode.wireValue)
+            }
+            if (current.minAltitudeFt != previous.minAltitudeFt) patch.put("minAltitudeFt", current.minAltitudeFt)
+            if (current.maxAltitudeFt != previous.maxAltitudeFt) patch.put("maxAltitudeFt", current.maxAltitudeFt)
+            if (current.hideOnGround != previous.hideOnGround) patch.put("hideOnGround", current.hideOnGround)
+            if (current.interpolate != previous.interpolate) patch.put("interpolate", current.interpolate)
+            if (current.maxExtrapolationSec != previous.maxExtrapolationSec) {
+                patch.put("maxExtrapolationSec", current.maxExtrapolationSec)
+            }
+            if (current.staleSec != previous.staleSec) patch.put("staleSec", current.staleSec)
+            if (current.smoothing != previous.smoothing) patch.put("smoothing", current.smoothing.toDouble())
+            if (current.maxFps != previous.maxFps) patch.put("maxFps", current.maxFps)
+            if (current.theme != previous.theme) patch.put("theme", current.theme.wireValue)
+            if (current.palette != previous.palette) patch.put("palette", paletteToJson(current.palette))
+            if (current.glyphSizePx != previous.glyphSizePx) patch.put("glyphSizePx", current.glyphSizePx)
+            if (current.altitudeColor != previous.altitudeColor) patch.put("altitudeColor", current.altitudeColor)
+            if (current.trailSeconds != previous.trailSeconds) patch.put("trailSeconds", current.trailSeconds)
+            if (current.brightness != previous.brightness) patch.put("brightness", current.brightness.toDouble())
+            if (current.labelDensity != previous.labelDensity) {
+                patch.put("labelDensity", current.labelDensity.wireValue)
+            }
+            if (current.nearestN != previous.nearestN) patch.put("nearestN", current.nearestN)
+            if (capabilities.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_TITLE_PX) &&
+                current.aircraftLabelTitlePx != previous.aircraftLabelTitlePx
+            ) {
+                patch.put(ConfigFeatureKeys.AIRCRAFT_LABEL_TITLE_PX, current.aircraftLabelTitlePx)
+            }
+            if (capabilities.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_SUB_PX) &&
+                current.aircraftLabelSubPx != previous.aircraftLabelSubPx
+            ) {
+                patch.put(ConfigFeatureKeys.AIRCRAFT_LABEL_SUB_PX, current.aircraftLabelSubPx)
+            }
+            if (capabilities.supports(ConfigFeatureKeys.SKY_LABEL_SIZE_PX) &&
+                current.skyLabelSizePx != previous.skyLabelSizePx
+            ) {
+                patch.put(ConfigFeatureKeys.SKY_LABEL_SIZE_PX, current.skyLabelSizePx)
+            }
+            if (capabilities.supports(ConfigFeatureKeys.RANGE_RING_LINE_WIDTH) &&
+                current.rangeRingLineWidth != previous.rangeRingLineWidth
+            ) {
+                patch.put(ConfigFeatureKeys.RANGE_RING_LINE_WIDTH, current.rangeRingLineWidth.toDouble())
+            }
+            if (capabilities.supports(ConfigFeatureKeys.RANGE_RING_LABEL_SIZE_PX) &&
+                current.rangeRingLabelSizePx != previous.rangeRingLabelSizePx
+            ) {
+                patch.put(ConfigFeatureKeys.RANGE_RING_LABEL_SIZE_PX, current.rangeRingLabelSizePx)
+            }
+            if (capabilities.supports(ConfigFeatureKeys.COMPASS_LABEL_SIZE_PX) &&
+                current.compassLabelSizePx != previous.compassLabelSizePx
+            ) {
+                patch.put(ConfigFeatureKeys.COMPASS_LABEL_SIZE_PX, current.compassLabelSizePx)
+            }
+            if (capabilities.supports(ConfigFeatureKeys.AIRPORT_LABEL_SIZE_PX) &&
+                current.airportLabelSizePx != previous.airportLabelSizePx
+            ) {
+                patch.put(ConfigFeatureKeys.AIRPORT_LABEL_SIZE_PX, current.airportLabelSizePx)
+            }
+            if (capabilities.supports(ConfigFeatureKeys.RUNWAY_SIZE_SCALE) &&
+                current.runwaySizeScale != previous.runwaySizeScale
+            ) {
+                patch.put(ConfigFeatureKeys.RUNWAY_SIZE_SCALE, current.runwaySizeScale.toDouble())
+            }
+            if (capabilities.supports(ConfigFeatureKeys.HUD_TEXT_SIZE_PX) &&
+                current.hudTextSizePx != previous.hudTextSizePx
+            ) {
+                patch.put(ConfigFeatureKeys.HUD_TEXT_SIZE_PX, current.hudTextSizePx)
+            }
+            if (capabilities.supports(ConfigFeatureKeys.FOCUS_TEXT_SIZE_PX) &&
+                current.focusTextSizePx != previous.focusTextSizePx
+            ) {
+                patch.put(ConfigFeatureKeys.FOCUS_TEXT_SIZE_PX, current.focusTextSizePx)
+            }
+            if (current.showFields != previous.showFields) patch.put("showFields", showFieldsToJson(current.showFields))
+            if (current.nameDisplay != previous.nameDisplay) patch.put("nameDisplay", current.nameDisplay.wireValue)
+            if (current.locationDisplay != previous.locationDisplay) {
+                patch.put("locationDisplay", current.locationDisplay.wireValue)
+            }
+            if (current.speedUnit != previous.speedUnit) patch.put("speedUnit", current.speedUnit.wireValue)
+            if (current.altitudeUnit != previous.altitudeUnit) patch.put("altitudeUnit", current.altitudeUnit.wireValue)
+            if (current.distanceUnit != previous.distanceUnit) patch.put("distanceUnit", current.distanceUnit.wireValue)
+            if (current.rangeRings != previous.rangeRings) patch.put("rangeRings", current.rangeRings)
+            if (current.compass != previous.compass) patch.put("compass", current.compass)
+            if (current.highlightEmergency != previous.highlightEmergency) {
+                patch.put("highlightEmergency", current.highlightEmergency)
+            }
+            if (current.showAirport != previous.showAirport) patch.put("showAirport", current.showAirport)
+            if (current.airport != previous.airport) patch.put("airport", airportToJson(current.airport))
+            if (current.showHud != previous.showHud) patch.put("showHud", current.showHud)
+            if (current.planetariumMode != previous.planetariumMode) {
+                patch.put("planetariumMode", current.planetariumMode)
+            }
+            if (current.showStars != previous.showStars) patch.put("showStars", current.showStars)
+            if (current.showSun != previous.showSun) patch.put("showSun", current.showSun)
+            if (current.showMoon != previous.showMoon) patch.put("showMoon", current.showMoon)
+            if (current.showSatellites != previous.showSatellites) patch.put("showSatellites", current.showSatellites)
+            if (current.satelliteLabels != previous.satelliteLabels) {
+                patch.put("satelliteLabels", current.satelliteLabels)
+            }
+            if (current.showPlanets != previous.showPlanets) patch.put("showPlanets", current.showPlanets)
+            if (current.showSkyEvents != previous.showSkyEvents) patch.put("showSkyEvents", current.showSkyEvents)
+            if (current.constellations != previous.constellations) {
+                val constPatch = JSONObject()
+                for ((k, v) in current.constellations) {
+                    if (previous.constellations[k] != v) {
+                        constPatch.put(k, v)
+                    }
+                }
+                if (constPatch.length() > 0) {
+                    patch.put("constellations", constPatch)
+                }
+            }
+            if (current.starMagLimit != previous.starMagLimit) {
+                patch.put("starMagLimit", current.starMagLimit.toDouble())
+            }
+            if (current.starLabelMagLimit != previous.starLabelMagLimit) {
+                patch.put("starLabelMagLimit", current.starLabelMagLimit.toDouble())
+            }
+            if (capabilities.supports(ConfigFeatureKeys.STAR_SIZE_SCALE) &&
+                current.starSizeScale != previous.starSizeScale
+            ) {
+                patch.put(ConfigFeatureKeys.STAR_SIZE_SCALE, current.starSizeScale.toDouble())
+            }
+            if (capabilities.supports(ConfigFeatureKeys.CONSTELLATION_LINE_WIDTH) &&
+                current.constellationLineWidth != previous.constellationLineWidth
+            ) {
+                patch.put(ConfigFeatureKeys.CONSTELLATION_LINE_WIDTH, current.constellationLineWidth.toDouble())
+            }
+            if (capabilities.supports(ConfigFeatureKeys.PLANET_SIZE_SCALE) &&
+                current.planetSizeScale != previous.planetSizeScale
+            ) {
+                patch.put(ConfigFeatureKeys.PLANET_SIZE_SCALE, current.planetSizeScale.toDouble())
+            }
+            if (current.skyTimeOffsetMin != previous.skyTimeOffsetMin) {
+                patch.put("skyTimeOffsetMin", current.skyTimeOffsetMin)
+            }
+            if (current.showDestArc != previous.showDestArc) patch.put("showDestArc", current.showDestArc)
+            if (current.showRouteDetail != previous.showRouteDetail) {
+                patch.put("showRouteDetail", current.showRouteDetail)
+            }
+            return patch
+        }
+
+        fun configToJson(
+            cfg: SkylightConfig,
+            capabilities: ServerCapabilities? = null
+        ): JSONObject {
             val constObj = JSONObject()
             cfg.constellations.forEach { (k, v) -> constObj.put(k, v) }
 
-            return JSONObject()
+            val obj = JSONObject()
                 .put("centerLat", cfg.centerLat)
                 .put("centerLon", cfg.centerLon)
                 .put("locationName", cfg.locationName)
                 .put("radiusMiles", cfg.radiusMiles)
-                .put("locationProfiles", profilesArr)
+                .put("locationProfiles", profilesToJson(cfg.locationProfiles))
                 .put("radioUrl", cfg.radioUrl)
                 .put("apiUrl", cfg.apiUrl)
-                .put("telemetry", cfg.telemetry)
                 .put("rotationDeg", cfg.rotationDeg.toDouble())
                 .put("mirrorX", cfg.mirrorX)
                 .put("mirrorY", cfg.mirrorY)
@@ -540,14 +816,14 @@ class PiControlClient {
                 .put("smoothing", cfg.smoothing.toDouble())
                 .put("maxFps", cfg.maxFps)
                 .put("theme", cfg.theme.wireValue)
-                .put("palette", paletteObj)
+                .put("palette", paletteToJson(cfg.palette))
                 .put("glyphSizePx", cfg.glyphSizePx)
                 .put("altitudeColor", cfg.altitudeColor)
                 .put("trailSeconds", cfg.trailSeconds)
                 .put("brightness", cfg.brightness.toDouble())
                 .put("labelDensity", cfg.labelDensity.wireValue)
                 .put("nearestN", cfg.nearestN)
-                .put("showFields", fieldsObj)
+                .put("showFields", showFieldsToJson(cfg.showFields))
                 .put("nameDisplay", cfg.nameDisplay.wireValue)
                 .put("locationDisplay", cfg.locationDisplay.wireValue)
                 .put("speedUnit", cfg.speedUnit.wireValue)
@@ -573,6 +849,50 @@ class PiControlClient {
                 .put("skyTimeOffsetMin", cfg.skyTimeOffsetMin)
                 .put("showDestArc", cfg.showDestArc)
                 .put("showRouteDetail", cfg.showRouteDetail)
+
+            if (capabilities == null || capabilities.supportsTelemetry) {
+                obj.put(ConfigFeatureKeys.TELEMETRY, cfg.telemetry)
+            }
+            if (capabilities == null || capabilities.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_TITLE_PX)) {
+                obj.put(ConfigFeatureKeys.AIRCRAFT_LABEL_TITLE_PX, cfg.aircraftLabelTitlePx)
+            }
+            if (capabilities == null || capabilities.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_SUB_PX)) {
+                obj.put(ConfigFeatureKeys.AIRCRAFT_LABEL_SUB_PX, cfg.aircraftLabelSubPx)
+            }
+            if (capabilities == null || capabilities.supports(ConfigFeatureKeys.SKY_LABEL_SIZE_PX)) {
+                obj.put(ConfigFeatureKeys.SKY_LABEL_SIZE_PX, cfg.skyLabelSizePx)
+            }
+            if (capabilities == null || capabilities.supports(ConfigFeatureKeys.RANGE_RING_LINE_WIDTH)) {
+                obj.put(ConfigFeatureKeys.RANGE_RING_LINE_WIDTH, cfg.rangeRingLineWidth.toDouble())
+            }
+            if (capabilities == null || capabilities.supports(ConfigFeatureKeys.RANGE_RING_LABEL_SIZE_PX)) {
+                obj.put(ConfigFeatureKeys.RANGE_RING_LABEL_SIZE_PX, cfg.rangeRingLabelSizePx)
+            }
+            if (capabilities == null || capabilities.supports(ConfigFeatureKeys.COMPASS_LABEL_SIZE_PX)) {
+                obj.put(ConfigFeatureKeys.COMPASS_LABEL_SIZE_PX, cfg.compassLabelSizePx)
+            }
+            if (capabilities == null || capabilities.supports(ConfigFeatureKeys.AIRPORT_LABEL_SIZE_PX)) {
+                obj.put(ConfigFeatureKeys.AIRPORT_LABEL_SIZE_PX, cfg.airportLabelSizePx)
+            }
+            if (capabilities == null || capabilities.supports(ConfigFeatureKeys.RUNWAY_SIZE_SCALE)) {
+                obj.put(ConfigFeatureKeys.RUNWAY_SIZE_SCALE, cfg.runwaySizeScale.toDouble())
+            }
+            if (capabilities == null || capabilities.supports(ConfigFeatureKeys.HUD_TEXT_SIZE_PX)) {
+                obj.put(ConfigFeatureKeys.HUD_TEXT_SIZE_PX, cfg.hudTextSizePx)
+            }
+            if (capabilities == null || capabilities.supports(ConfigFeatureKeys.FOCUS_TEXT_SIZE_PX)) {
+                obj.put(ConfigFeatureKeys.FOCUS_TEXT_SIZE_PX, cfg.focusTextSizePx)
+            }
+            if (capabilities == null || capabilities.supports(ConfigFeatureKeys.STAR_SIZE_SCALE)) {
+                obj.put(ConfigFeatureKeys.STAR_SIZE_SCALE, cfg.starSizeScale.toDouble())
+            }
+            if (capabilities == null || capabilities.supports(ConfigFeatureKeys.CONSTELLATION_LINE_WIDTH)) {
+                obj.put(ConfigFeatureKeys.CONSTELLATION_LINE_WIDTH, cfg.constellationLineWidth.toDouble())
+            }
+            if (capabilities == null || capabilities.supports(ConfigFeatureKeys.PLANET_SIZE_SCALE)) {
+                obj.put(ConfigFeatureKeys.PLANET_SIZE_SCALE, cfg.planetSizeScale.toDouble())
+            }
+            return obj
         }
     }
 }
