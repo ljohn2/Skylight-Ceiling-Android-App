@@ -1386,12 +1386,12 @@ fun ControlPanelScreen(
                         )
 
                         LabeledSlider(
-                            label = "Icon & Label Size",
-                            description = "Scales planes, labels, planets, and satellites on preview and Pi.",
+                            label = "Aircraft Glyph Size",
+                            description = "Scales aircraft icons on Live Preview and the Pi display.",
                             valueText = "${cfg.glyphSizePx} px",
                             value = cfg.glyphSizePx.toFloat(),
                             onValueChange = { px -> onUpdateConfig { it.copy(glyphSizePx = px.roundToInt()) } },
-                            valueRange = 12f..40f,
+                            valueRange = 6f..40f,
                             tag = "glyph_size_slider"
                         )
 

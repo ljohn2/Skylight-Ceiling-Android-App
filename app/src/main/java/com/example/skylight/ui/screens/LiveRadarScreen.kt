@@ -171,11 +171,17 @@ private class ProjectedTargetHolder {
     val skyTargets: MutableList<ProjectedSkyTarget> = ArrayList(32)
     val projectedStars: MutableMap<String, Offset> = HashMap(64)
     val labeledHexes: MutableSet<String> = HashSet(64)
+    val placedLabelRects: MutableList<RectF> = ArrayList(32)
 }
+
+private fun previewScale(ratio: Float, minScale: Float, maxScale: Float): Float =
+    (0.72f + 0.28f * ratio).coerceIn(minScale, maxScale)
+
+private fun previewWeightScale(weight: Float): Float =
+    if (weight <= 0f) 0f else (0.55f + 0.45f * weight).coerceIn(0.35f, 2.2f)
 
 private class RadarPaints(
     density: Float,
-    glyphScale: Float,
     palette: ResolvedPalette,
     rangeRingLabelScale: Float = 1f,
     hudTextScale: Float = 1f,
@@ -185,34 +191,33 @@ private class RadarPaints(
     aircraftSubScale: Float = 1f,
     skyLabelScale: Float = 1f
 ) {
-    private val labelScale = (0.88f + 0.24f * glyphScale).coerceIn(0.85f, 1.38f)
     val pillRect = RectF()
     val scratchPath = Path()
     val arcPath = Path()
 
     val rangePaint = Paint().apply {
         color = palette.text.copy(alpha = 0.78f).toArgb()
-        textSize = 10.5f * density * rangeRingLabelScale
+        textSize = 9.5f * density * rangeRingLabelScale
         isAntiAlias = true
         textAlign = Paint.Align.LEFT
     }
     val hudPaint = Paint().apply {
         color = TelemetryCyan.copy(alpha = 0.85f).toArgb()
-        textSize = 9.5f * density * hudTextScale
+        textSize = 9.0f * density * hudTextScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
         textAlign = Paint.Align.LEFT
     }
     val cardinalPaint = Paint().apply {
         color = TelemetryCyan.toArgb()
-        textSize = 12.5f * density * compassLabelScale
+        textSize = 11.5f * density * compassLabelScale
         isFakeBoldText = true
         isAntiAlias = true
         textAlign = Paint.Align.CENTER
     }
     val runwayLabelPaint = Paint().apply {
         color = TelemetryCyan.copy(alpha = 0.9f).toArgb()
-        textSize = 9.5f * density * airportLabelScale
+        textSize = 8.5f * density * airportLabelScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
         isFakeBoldText = true
@@ -220,53 +225,53 @@ private class RadarPaints(
     }
     val aircraftLabelPaint = Paint().apply {
         color = palette.text.toArgb()
-        textSize = 11.5f * density * labelScale * aircraftTitleScale
+        textSize = 9.5f * density * aircraftTitleScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
         isFakeBoldText = true
     }
     val aircraftSubLabelPaint = Paint().apply {
         color = AltitudeSkyBlue.toArgb()
-        textSize = 9.5f * density * labelScale * aircraftSubScale
+        textSize = 7.8f * density * aircraftSubScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
     }
     val selectedAircraftLabelPaint = Paint().apply {
         color = Color.White.toArgb()
-        textSize = 12.5f * density * labelScale * aircraftTitleScale
+        textSize = 10.5f * density * aircraftTitleScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
         isFakeBoldText = true
     }
     val starLabelPaint = Paint().apply {
         color = Color(0xFFD6E4FF).toArgb()
-        textSize = 9.5f * density * (0.9f + 0.15f * glyphScale).coerceIn(0.85f, 1.25f) * skyLabelScale
+        textSize = 8.5f * density * skyLabelScale
         isAntiAlias = true
         typeface = Typeface.SANS_SERIF
     }
     val planetLabelPaint = Paint().apply {
         color = Color(0xFFFFE7B8).toArgb()
-        textSize = 11f * density * labelScale * skyLabelScale
+        textSize = 9.5f * density * skyLabelScale
         isAntiAlias = true
         typeface = Typeface.SANS_SERIF
         isFakeBoldText = true
     }
     val satelliteLabelPaint = Paint().apply {
         color = Color(0xFF86EFAC).toArgb()
-        textSize = 10.5f * density * labelScale * skyLabelScale
+        textSize = 9.0f * density * skyLabelScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
         isFakeBoldText = true
     }
     val issLabelPaint = Paint().apply {
         color = Color(0xFFFFD166).toArgb()
-        textSize = 11.5f * density * labelScale * skyLabelScale
+        textSize = 10.0f * density * skyLabelScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
         isFakeBoldText = true
     }
     val pillBgPaint = Paint().apply {
-        color = ObsidianBlack.copy(alpha = 0.80f).toArgb()
+        color = ObsidianBlack.copy(alpha = 0.88f).toArgb()
         isAntiAlias = true
         style = Paint.Style.FILL
     }
@@ -326,7 +331,7 @@ fun LiveRadarScreen(
     val mirrorY = cfg.mirrorY
     val distanceUnit = cfg.distanceUnit
     val formattedZoom = RadarProjection.formatRadiusFromMiles(zoomMiles, distanceUnit)
-    val glyphScale = (cfg.glyphSizePx / 22f).coerceIn(0.60f, 1.95f)
+    val glyphScale = (cfg.glyphSizePx / 22f).coerceIn(0.35f, 1.95f)
     val resolvedPalette = remember(cfg.palette) { resolvePalette(cfg.palette) }
 
     var showDisplayTray by remember { mutableStateOf(false) }
@@ -363,11 +368,16 @@ fun LiveRadarScreen(
         cfg.hideOnGround,
         cfg.minAltitudeFt,
         cfg.maxAltitudeFt,
-        cfg.planetariumMode
+        cfg.planetariumMode,
+        cfg.projectionMode,
+        homeLat,
+        homeLon,
+        maxRangeNm
     ) {
         if (cfg.planetariumMode) {
             emptyList()
         } else {
+            val maxDistNm = maxRangeNm * 1.02
             rawAircraftList.filter { ac ->
                 if (!ac.hasPosition) return@filter false
                 val alt = ac.altBaro ?: ac.altGeom
@@ -376,6 +386,12 @@ fun LiveRadarScreen(
                 }
                 if (alt != null && (alt < cfg.minAltitudeFt || alt > cfg.maxAltitudeFt)) {
                     return@filter false
+                }
+                if (cfg.projectionMode == ProjectionMode.MAP) {
+                    val lat = ac.lat ?: return@filter false
+                    val lon = ac.lon ?: return@filter false
+                    val distNm = RadarProjection.distanceNauticalMiles(homeLat, homeLon, lat, lon)
+                    if (distNm > maxDistNm) return@filter false
                 }
                 true
             }
@@ -421,45 +437,44 @@ fun LiveRadarScreen(
 
     val density = LocalDensity.current
     val rangeRingLabelScale = if (caps.supports(ConfigFeatureKeys.RANGE_RING_LABEL_SIZE_PX)) {
-        (cfg.rangeRingLabelSizePx / 9f).coerceIn(0.6f, 2.5f)
+        previewScale(cfg.rangeRingLabelSizePx / 9f, 0.70f, 1.40f)
     } else 1f
     val hudTextScale = if (caps.supports(ConfigFeatureKeys.HUD_TEXT_SIZE_PX)) {
-        (cfg.hudTextSizePx / 12f).coerceIn(0.6f, 2.2f)
+        previewScale(cfg.hudTextSizePx / 12f, 0.70f, 1.35f)
     } else 1f
     val compassLabelScale = if (caps.supports(ConfigFeatureKeys.COMPASS_LABEL_SIZE_PX)) {
-        (cfg.compassLabelSizePx / 12f).coerceIn(0.5f, 2.5f)
+        previewScale(cfg.compassLabelSizePx / 12f, 0.70f, 1.40f)
     } else 1f
     val airportLabelScale = if (caps.supports(ConfigFeatureKeys.AIRPORT_LABEL_SIZE_PX)) {
-        (cfg.airportLabelSizePx / 13f).coerceIn(0.5f, 2.5f)
+        previewScale(cfg.airportLabelSizePx / 13f, 0.70f, 1.40f)
     } else 1f
     val aircraftTitleScale = if (caps.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_TITLE_PX)) {
-        (cfg.aircraftLabelTitlePx / 14f).coerceIn(0.55f, 2.2f)
+        previewScale(cfg.aircraftLabelTitlePx / 14f, 0.70f, 1.38f)
     } else 1f
     val aircraftSubScale = if (caps.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_SUB_PX)) {
-        (cfg.aircraftLabelSubPx / 11f).coerceIn(0.6f, 2.2f)
+        previewScale(cfg.aircraftLabelSubPx / 11f, 0.70f, 1.35f)
     } else 1f
     val skyLabelScale = if (caps.supports(ConfigFeatureKeys.SKY_LABEL_SIZE_PX)) {
-        (cfg.skyLabelSizePx / 10f).coerceIn(0.6f, 2.2f)
+        previewScale(cfg.skyLabelSizePx / 10f, 0.70f, 1.35f)
     } else 1f
     val rangeRingWeightScale = if (caps.supports(ConfigFeatureKeys.RANGE_RING_LINE_WIDTH)) {
-        cfg.rangeRingLineWidth.coerceIn(0f, 6f)
+        previewWeightScale(cfg.rangeRingLineWidth)
     } else 1f
     val starSizeScale = if (caps.supports(ConfigFeatureKeys.STAR_SIZE_SCALE)) {
-        cfg.starSizeScale.coerceIn(0.2f, 5f)
+        (0.65f + 0.35f * cfg.starSizeScale).coerceIn(0.45f, 1.75f)
     } else 1f
     val constellationLineWeight = if (caps.supports(ConfigFeatureKeys.CONSTELLATION_LINE_WIDTH)) {
-        cfg.constellationLineWidth.coerceIn(0f, 6f)
+        previewWeightScale(cfg.constellationLineWidth)
     } else 1f
     val planetSizeScale = if (caps.supports(ConfigFeatureKeys.PLANET_SIZE_SCALE)) {
-        cfg.planetSizeScale.coerceIn(0.2f, 5f)
+        (0.65f + 0.35f * cfg.planetSizeScale).coerceIn(0.45f, 1.75f)
     } else 1f
     val runwaySizeScale = if (caps.supports(ConfigFeatureKeys.RUNWAY_SIZE_SCALE)) {
-        cfg.runwaySizeScale.coerceIn(0.2f, 5f)
+        (0.65f + 0.35f * cfg.runwaySizeScale).coerceIn(0.45f, 2.0f)
     } else 1f
 
     val radarPaints = remember(
         density.density,
-        glyphScale,
         resolvedPalette,
         rangeRingLabelScale,
         hudTextScale,
@@ -471,7 +486,6 @@ fun LiveRadarScreen(
     ) {
         RadarPaints(
             density = density.density,
-            glyphScale = glyphScale,
             palette = resolvedPalette,
             rangeRingLabelScale = rangeRingLabelScale,
             hudTextScale = hudTextScale,
@@ -744,12 +758,12 @@ fun LiveRadarScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Icon & Label Size",
+                                    text = "Aircraft Glyph Size",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = LuminousIce
                                 )
                                 Text(
-                                    text = "Scales planes, labels, planets, and satellites",
+                                    text = "Scales aircraft icons on Live Preview and Pi",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedSlate
                                 )
@@ -763,9 +777,9 @@ fun LiveRadarScreen(
                         }
 
                         Slider(
-                            value = cfg.glyphSizePx.toFloat().coerceIn(12f, 40f),
+                            value = cfg.glyphSizePx.toFloat().coerceIn(6f, 40f),
                             onValueChange = { px -> onUpdateConfig { it.copy(glyphSizePx = px.roundToInt()) } },
-                            valueRange = 12f..40f,
+                            valueRange = 6f..40f,
                             colors = skylightSliderColors(),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -789,6 +803,82 @@ fun LiveRadarScreen(
                                         .testTag("radar_glyph_preset_${label.first()}")
                                 )
                             }
+                        }
+
+                        if (caps.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_TITLE_PX)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Aircraft Label Size",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = LuminousIce
+                                    )
+                                    Text(
+                                        text = "Scales flight title labels on Live Preview and Pi",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MutedSlate
+                                    )
+                                }
+                                Text(
+                                    text = "${cfg.aircraftLabelTitlePx} px",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TelemetryCyan
+                                )
+                            }
+                            Slider(
+                                value = cfg.aircraftLabelTitlePx.toFloat().coerceIn(8f, 32f),
+                                onValueChange = { px ->
+                                    onUpdateConfig { it.copy(aircraftLabelTitlePx = px.roundToInt()) }
+                                },
+                                valueRange = 8f..32f,
+                                colors = skylightSliderColors(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("radar_aircraft_title_size_slider")
+                            )
+                        }
+
+                        if (caps.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_SUB_PX)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Aircraft Detail Size",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = LuminousIce
+                                    )
+                                    Text(
+                                        text = "Scales altitude, speed, and route text",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MutedSlate
+                                    )
+                                }
+                                Text(
+                                    text = "${cfg.aircraftLabelSubPx} px",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TelemetryCyan
+                                )
+                            }
+                            Slider(
+                                value = cfg.aircraftLabelSubPx.toFloat().coerceIn(7f, 28f),
+                                onValueChange = { px ->
+                                    onUpdateConfig { it.copy(aircraftLabelSubPx = px.roundToInt()) }
+                                },
+                                valueRange = 7f..28f,
+                                colors = skylightSliderColors(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("radar_aircraft_sub_size_slider")
+                            )
                         }
 
                         FlowRow(
@@ -1050,7 +1140,7 @@ fun LiveRadarScreen(
                             drawConstellationsAndStars(
                                 skySnapshot = skySnapshot,
                                 starLabelMagLimit = cfg.starLabelMagLimit.toDouble(),
-                                glyphScale = glyphScale,
+                                glyphScale = 1f,
                                 starSizeScale = starSizeScale,
                                 constellationLineWidth = constellationLineWeight,
                                 canvasCenter = canvasCenter,
@@ -1073,7 +1163,7 @@ fun LiveRadarScreen(
                                 mirrorX = mirrorX,
                                 mirrorY = mirrorY
                             )
-                            drawSunGlyph(pos, glyphScale, radarPaints)
+                            drawSunGlyph(pos, 1f, canvasCenter, radarRadius, radarPaints)
                             projectedSky.add(ProjectedSkyTarget(sun, pos))
                         }
 
@@ -1089,10 +1179,12 @@ fun LiveRadarScreen(
                             )
                             drawMoonGlyph(
                                 pos = pos,
-                                glyphScale = glyphScale,
+                                glyphScale = 1f,
                                 illuminationFraction = skySnapshot.moonIlluminationFraction,
                                 waxing = skySnapshot.moonWaxing,
                                 bgColor = resolvedPalette.bg,
+                                canvasCenter = canvasCenter,
+                                radarRadius = radarRadius,
                                 paints = radarPaints
                             )
                             projectedSky.add(ProjectedSkyTarget(moon, pos))
@@ -1112,8 +1204,10 @@ fun LiveRadarScreen(
                                 drawPlanetGlyph(
                                     planet = planet,
                                     pos = pos,
-                                    glyphScale = glyphScale * planetSizeScale,
+                                    planetSizeScale = planetSizeScale,
                                     isSelected = selectedSkyBody?.id == planet.id,
+                                    canvasCenter = canvasCenter,
+                                    radarRadius = radarRadius,
                                     paints = radarPaints
                                 )
                                 projectedSky.add(ProjectedSkyTarget(planet, pos))
@@ -1134,9 +1228,11 @@ fun LiveRadarScreen(
                                 drawSatelliteGlyph(
                                     sat = sat,
                                     pos = pos,
-                                    glyphScale = glyphScale,
+                                    glyphScale = 1f,
                                     showLabel = sat.name == "ISS" || cfg.satelliteLabels || selectedSkyBody?.id == sat.id,
                                     isSelected = selectedSkyBody?.id == sat.id,
+                                    canvasCenter = canvasCenter,
+                                    radarRadius = radarRadius,
                                     paints = radarPaints
                                 )
                                 projectedSky.add(ProjectedSkyTarget(sat, pos))
@@ -1264,7 +1360,7 @@ fun LiveRadarScreen(
                             LabelDensity.NEAREST_N -> projected.sortedBy { it.distanceNm }.take(cfg.nearestN).forEach { labeledHexes.add(it.aircraft.hex) }
                         }
 
-                        // 5. Draw Aircraft Glyphs & Enriched High-Contrast Labels
+                        // 5a. Draw Aircraft Glyphs first so no aircraft icon ever covers a label
                         for (target in projected) {
                             val ac = target.aircraft
                             val isSelected = ac.hex == uiState.selectedAircraftHex
@@ -1278,25 +1374,48 @@ fun LiveRadarScreen(
                                 emergencyColor = resolvedPalette.warn
                             )
 
+                            drawAircraftGlyphOnly(
+                                target = target,
+                                color = blipColor,
+                                isSelected = isSelected,
+                                glyphScale = glyphScale,
+                                rotationDeg = rotationDeg,
+                                mirrorX = mirrorX,
+                                mirrorY = mirrorY,
+                                paints = radarPaints
+                            )
+                        }
+
+                        // 5b. Draw Aircraft Labels in a second pass with edge clamping & collision avoidance
+                        val placedRects = targetHolder.placedLabelRects
+                        placedRects.clear()
+                        val labelOrder = projected.sortedWith(
+                            compareByDescending<ProjectedTarget> { it.aircraft.hex == uiState.selectedAircraftHex }
+                                .thenBy { it.distanceNm }
+                        )
+                        for (target in labelOrder) {
+                            val ac = target.aircraft
+                            val isSelected = ac.hex == uiState.selectedAircraftHex
                             val showLabel = isSelected || ac.hex in labeledHexes
+                            if (!showLabel) continue
+
                             val primaryName = when (cfg.nameDisplay) {
                                 NameDisplay.AIRLINE -> ac.airlineName?.takeIf { it.isNotBlank() } ?: ac.displayCallsign
                                 NameDisplay.FLIGHT -> ac.displayCallsign
                             }
                             val subLine = buildAircraftSubLabel(ac, cfg)
 
-                            drawAircraftBlip(
+                            drawAircraftLabelSmart(
                                 target = target,
-                                color = blipColor,
                                 isSelected = isSelected,
-                                showLabel = showLabel,
                                 primaryLabel = if (cfg.showFields.name || isSelected) primaryName else null,
                                 subLabel = subLine,
                                 glyphScale = glyphScale,
-                                rotationDeg = rotationDeg,
                                 labelRotationDeg = cfg.labelRotationDeg,
                                 mirrorX = mirrorX,
-                                mirrorY = mirrorY,
+                                canvasCenter = canvasCenter,
+                                radarRadius = radarRadius,
+                                placedRects = placedRects,
                                 paints = radarPaints
                             )
                         }
@@ -1929,18 +2048,17 @@ private fun DrawScope.drawConstellationsAndStars(
         }
     }
 
-    // Magnitude-scaled stars
-    val starScale = (0.75f + 0.30f * glyphScale).coerceIn(0.75f, 1.35f) * starSizeScale
-    paints.starLabelPaint.textAlign = Paint.Align.LEFT
+    // Magnitude-scaled stars (delicate phone-proportioned radii)
+    val starScale = starSizeScale.coerceIn(0.45f, 1.75f)
     for (star in skySnapshot.stars) {
         val pos = projectedStars[star.id] ?: continue
         val brightness = ((3.8 - star.magnitude) / 4.8).coerceIn(0.25, 1.0).toFloat()
-        val coreRadius = (1.3f + brightness * 2.1f).dp.toPx() * starScale
+        val coreRadius = (0.85f + brightness * 1.15f).dp.toPx() * starScale
 
         // Soft starlight glow
         drawCircle(
-            color = star.color.copy(alpha = 0.24f * brightness),
-            radius = coreRadius * 2.3f,
+            color = star.color.copy(alpha = 0.20f * brightness),
+            radius = coreRadius * 1.85f,
             center = pos
         )
         // Bright star core
@@ -1952,25 +2070,28 @@ private fun DrawScope.drawConstellationsAndStars(
 
         // Subtle 4-point sparkle for first-magnitude stars
         if (star.magnitude <= 0.6) {
-            val ray = coreRadius * 2.4f
+            val ray = coreRadius * 2.1f
             drawLine(
-                color = star.color.copy(alpha = 0.55f),
+                color = star.color.copy(alpha = 0.50f),
                 start = Offset(pos.x - ray, pos.y),
                 end = Offset(pos.x + ray, pos.y),
-                strokeWidth = 0.8.dp.toPx()
+                strokeWidth = 0.7.dp.toPx()
             )
             drawLine(
-                color = star.color.copy(alpha = 0.55f),
+                color = star.color.copy(alpha = 0.50f),
                 start = Offset(pos.x, pos.y - ray),
                 end = Offset(pos.x, pos.y + ray),
-                strokeWidth = 0.8.dp.toPx()
+                strokeWidth = 0.7.dp.toPx()
             )
         }
 
         if (star.magnitude <= starLabelMagLimit) {
+            val placeLeft = pos.x > canvasCenter.x + radarRadius * 0.45f
+            paints.starLabelPaint.textAlign = if (placeLeft) Paint.Align.RIGHT else Paint.Align.LEFT
+            val labelX = if (placeLeft) pos.x - coreRadius - 4.dp.toPx() else pos.x + coreRadius + 4.dp.toPx()
             drawContext.canvas.nativeCanvas.drawText(
                 star.name,
-                pos.x + coreRadius + 4.dp.toPx(),
+                labelX,
                 pos.y + 3.dp.toPx(),
                 paints.starLabelPaint
             )
@@ -1981,13 +2102,15 @@ private fun DrawScope.drawConstellationsAndStars(
 private fun DrawScope.drawSunGlyph(
     pos: Offset,
     glyphScale: Float,
+    canvasCenter: Offset,
+    radarRadius: Float,
     paints: RadarPaints
 ) {
     val scale = (0.85f + 0.25f * glyphScale).coerceIn(0.8f, 1.4f)
-    val radius = 6.5.dp.toPx() * scale
+    val radius = 5.5.dp.toPx() * scale
     drawCircle(
-        color = Color(0xFFFFD166).copy(alpha = 0.24f),
-        radius = radius * 2.0f,
+        color = Color(0xFFFFD166).copy(alpha = 0.22f),
+        radius = radius * 1.85f,
         center = pos
     )
     drawCircle(
@@ -1995,11 +2118,13 @@ private fun DrawScope.drawSunGlyph(
         radius = radius,
         center = pos
     )
-    paints.planetLabelPaint.textAlign = Paint.Align.LEFT
+    val placeLeft = pos.x > canvasCenter.x + radarRadius * 0.42f
+    paints.planetLabelPaint.textAlign = if (placeLeft) Paint.Align.RIGHT else Paint.Align.LEFT
+    val labelX = if (placeLeft) pos.x - radius - 5.dp.toPx() else pos.x + radius + 5.dp.toPx()
     drawLabelPill(
         text = "Sun",
-        x = pos.x + radius + 5.dp.toPx(),
-        baselineY = pos.y + 4.dp.toPx(),
+        x = labelX,
+        baselineY = pos.y + 3.5.dp.toPx(),
         paint = paints.planetLabelPaint,
         paints = paints
     )
@@ -2011,6 +2136,8 @@ private fun DrawScope.drawMoonGlyph(
     illuminationFraction: Float,
     waxing: Boolean,
     bgColor: Color,
+    canvasCenter: Offset,
+    radarRadius: Float,
     paints: RadarPaints
 ) {
     val scale = (0.85f + 0.25f * glyphScale).coerceIn(0.8f, 1.4f)
@@ -2063,11 +2190,13 @@ private fun DrawScope.drawMoonGlyph(
         }
     }
 
-    paints.planetLabelPaint.textAlign = Paint.Align.LEFT
+    val placeLeft = pos.x > canvasCenter.x + radarRadius * 0.42f
+    paints.planetLabelPaint.textAlign = if (placeLeft) Paint.Align.RIGHT else Paint.Align.LEFT
+    val labelX = if (placeLeft) pos.x - radius - 5.dp.toPx() else pos.x + radius + 5.dp.toPx()
     drawLabelPill(
         text = "Moon",
-        x = pos.x + radius + 5.dp.toPx(),
-        baselineY = pos.y + 4.dp.toPx(),
+        x = labelX,
+        baselineY = pos.y + 3.5.dp.toPx(),
         paint = paints.planetLabelPaint,
         paints = paints
     )
@@ -2076,30 +2205,31 @@ private fun DrawScope.drawMoonGlyph(
 private fun DrawScope.drawPlanetGlyph(
     planet: SkyPoint,
     pos: Offset,
-    glyphScale: Float,
+    planetSizeScale: Float,
     isSelected: Boolean,
+    canvasCenter: Offset,
+    radarRadius: Float,
     paints: RadarPaints
 ) {
-    val scale = (0.85f + 0.25f * glyphScale).coerceIn(0.8f, 1.4f)
-    val radius = 4.8.dp.toPx() * scale
+    val radius = 3.4.dp.toPx() * planetSizeScale.coerceIn(0.45f, 1.75f)
 
     if (isSelected) {
         drawCircle(
             color = planet.color.copy(alpha = 0.35f),
-            radius = radius * 2.8f,
+            radius = radius * 2.5f,
             center = pos
         )
     }
 
     // Outer glow & dark outline ring for crisp contrast
     drawCircle(
-        color = planet.color.copy(alpha = 0.28f),
-        radius = radius * 2.1f,
+        color = planet.color.copy(alpha = 0.24f),
+        radius = radius * 1.85f,
         center = pos
     )
     drawCircle(
         color = ObsidianBlack,
-        radius = radius + 1.2.dp.toPx(),
+        radius = radius + 1.0.dp.toPx(),
         center = pos
     )
     drawCircle(
@@ -2116,15 +2246,17 @@ private fun DrawScope.drawPlanetGlyph(
             color = planet.color.copy(alpha = 0.9f),
             start = Offset(pos.x - rx, pos.y + ry),
             end = Offset(pos.x + rx, pos.y - ry),
-            strokeWidth = 1.6.dp.toPx()
+            strokeWidth = 1.4.dp.toPx()
         )
     }
 
-    paints.planetLabelPaint.textAlign = Paint.Align.LEFT
+    val placeLeft = pos.x > canvasCenter.x + radarRadius * 0.35f
+    paints.planetLabelPaint.textAlign = if (placeLeft) Paint.Align.RIGHT else Paint.Align.LEFT
+    val labelX = if (placeLeft) pos.x - radius - 5.dp.toPx() else pos.x + radius + 5.dp.toPx()
     drawLabelPill(
         text = planet.name,
-        x = pos.x + radius + 6.dp.toPx(),
-        baselineY = pos.y + 4.dp.toPx(),
+        x = labelX,
+        baselineY = pos.y + 3.5.dp.toPx(),
         paint = paints.planetLabelPaint,
         selected = isSelected,
         paints = paints
@@ -2137,6 +2269,8 @@ private fun DrawScope.drawSatelliteGlyph(
     glyphScale: Float,
     showLabel: Boolean,
     isSelected: Boolean,
+    canvasCenter: Offset,
+    radarRadius: Float,
     paints: RadarPaints
 ) {
     val isIss = sat.name == "ISS"
@@ -2180,11 +2314,13 @@ private fun DrawScope.drawSatelliteGlyph(
 
     if (showLabel) {
         val paint = if (isIss) paints.issLabelPaint else paints.satelliteLabelPaint
-        paint.textAlign = Paint.Align.LEFT
+        val placeLeft = pos.x > canvasCenter.x + radarRadius * 0.35f
+        paint.textAlign = if (placeLeft) Paint.Align.RIGHT else Paint.Align.LEFT
+        val labelX = if (placeLeft) pos.x - wingSpan - 4.dp.toPx() else pos.x + wingSpan + 4.dp.toPx()
         drawLabelPill(
             text = sat.name,
-            x = pos.x + wingSpan + 4.dp.toPx(),
-            baselineY = pos.y + 4.dp.toPx(),
+            x = labelX,
+            baselineY = pos.y + 3.5.dp.toPx(),
             paint = paint,
             selected = isSelected,
             paints = paints
@@ -2544,19 +2680,14 @@ private fun DrawScope.drawAirportRunways(
 }
 
 /**
- * Draws an individual aircraft glyph scaled by glyphSizePx, with dark silhouette outline for crisp contrast
- * against stars/rings and a dark translucent pill backdrop behind callsign & altitude labels.
+ * Draws an individual aircraft glyph scaled by glyphSizePx, with dark silhouette outline for crisp contrast.
  */
-private fun DrawScope.drawAircraftBlip(
+private fun DrawScope.drawAircraftGlyphOnly(
     target: ProjectedTarget,
     color: Color,
     isSelected: Boolean,
-    showLabel: Boolean,
-    primaryLabel: String?,
-    subLabel: String?,
     glyphScale: Float,
     rotationDeg: Float,
-    labelRotationDeg: Float,
     mirrorX: Boolean,
     mirrorY: Boolean,
     paints: RadarPaints
@@ -2639,42 +2770,145 @@ private fun DrawScope.drawAircraftBlip(
     // Crisp dark silhouette outline + solid altitude-colored fill
     drawPath(path = path, color = ObsidianBlack, style = Stroke(width = 2.6.dp.toPx()))
     drawPath(path = path, color = color)
+}
 
-    if (showLabel && (primaryLabel != null || subLabel != null)) {
-        val primaryText = primaryLabel ?: (subLabel ?: "")
-        val subText = if (primaryLabel != null) subLabel else null
-        val labelPaint = if (isSelected) paints.selectedAircraftLabelPaint else paints.aircraftLabelPaint
-        labelPaint.textAlign = if (mirrorX) Paint.Align.RIGHT else Paint.Align.LEFT
+private fun overlapArea(a: RectF, b: RectF): Float {
+    val ix = min(a.right, b.right) - max(a.left, b.left)
+    val iy = min(a.bottom, b.bottom) - max(a.top, b.top)
+    return if (ix > 0f && iy > 0f) ix * iy else 0f
+}
 
-        val labelOffsetX = (12.dp.toPx() * glyphScale) + 3.dp.toPx()
-        val labelX = if (mirrorX) center.x - labelOffsetX else center.x + labelOffsetX
-        val baselineY = center.y + 3.5.dp.toPx()
+/**
+ * Draws an aircraft label pill in a second pass with smart inward edge flipping,
+ * circular boundary clamping (preventing edge clipping), and bounding-box collision avoidance.
+ */
+private fun DrawScope.drawAircraftLabelSmart(
+    target: ProjectedTarget,
+    isSelected: Boolean,
+    primaryLabel: String?,
+    subLabel: String?,
+    glyphScale: Float,
+    labelRotationDeg: Float,
+    mirrorX: Boolean,
+    canvasCenter: Offset,
+    radarRadius: Float,
+    placedRects: MutableList<RectF>,
+    paints: RadarPaints
+) {
+    if (primaryLabel == null && subLabel == null) return
+    val primaryText = primaryLabel ?: (subLabel ?: "")
+    val subText = if (primaryLabel != null) subLabel else null
+    val labelPaint = if (isSelected) paints.selectedAircraftLabelPaint else paints.aircraftLabelPaint
+    val subPaint = if (subText != null) paints.aircraftSubLabelPaint else null
 
-        val nativeCanvas = drawContext.canvas.nativeCanvas
-        if (abs(labelRotationDeg) > 0.5f) {
-            nativeCanvas.withRotation(labelRotationDeg, labelX, baselineY) {
-                drawLabelPill(
-                    text = primaryText,
-                    x = labelX,
-                    baselineY = baselineY,
-                    paint = labelPaint,
-                    selected = isSelected,
-                    paints = paints,
-                    subText = subText,
-                    subPaint = paints.aircraftSubLabelPaint
-                )
-            }
-        } else {
+    val padX = 4.5.dp.toPx()
+    val padY = 2.5.dp.toPx()
+    val primaryWidth = labelPaint.measureText(primaryText)
+    val subWidth = if (subText != null && subPaint != null) subPaint.measureText(subText) else 0f
+    val boxWidth = max(primaryWidth, subWidth) + padX * 2f
+
+    val fm = labelPaint.fontMetrics
+    val lineHeight = fm.descent - fm.ascent
+    val subHeight = if (subText != null && subPaint != null) {
+        val sfm = subPaint.fontMetrics
+        (sfm.descent - sfm.ascent) + 1.dp.toPx()
+    } else {
+        0f
+    }
+    val boxHeight = lineHeight + subHeight + padY * 2f
+
+    val center = target.canvasOffset
+    val gapX = (11.dp.toPx() * glyphScale).coerceIn(7.dp.toPx(), 20.dp.toPx()) + 3.dp.toPx()
+    val gapY = (10.dp.toPx() * glyphScale).coerceIn(6.dp.toPx(), 18.dp.toPx()) + 3.dp.toPx()
+
+    // Prefer placing inward toward center when near the left/right edges
+    val defaultLeft = when {
+        center.x > canvasCenter.x + radarRadius * 0.35f -> true
+        center.x < canvasCenter.x - radarRadius * 0.35f -> false
+        else -> mirrorX
+    }
+
+    val safeR = (radarRadius - 6.dp.toPx()).coerceAtLeast(boxWidth * 0.5f)
+    val minY = canvasCenter.y - safeR
+    val maxY = (canvasCenter.y + safeR - boxHeight).coerceAtLeast(minY)
+
+    fun clampRectToCircle(rawLeft: Float, rawTop: Float): RectF {
+        val clampedTop = rawTop.coerceIn(minY, maxY)
+        val midY = clampedTop + boxHeight * 0.5f
+        val dy = abs(midY - canvasCenter.y)
+        val chordHalf = sqrt((safeR * safeR - dy * dy).coerceAtLeast(0f))
+        val minLeft = canvasCenter.x - chordHalf
+        val maxLeft = (canvasCenter.x + chordHalf - boxWidth).coerceAtLeast(minLeft)
+        val clampedLeft = rawLeft.coerceIn(minLeft, maxLeft)
+        return RectF(clampedLeft, clampedTop, clampedLeft + boxWidth, clampedTop + boxHeight)
+    }
+
+    val leftCandidateLeft = center.x - gapX - boxWidth
+    val rightCandidateLeft = center.x + gapX
+    val midTop = center.y - boxHeight * 0.5f
+    val centeredLeft = center.x - boxWidth * 0.5f
+    val aboveTop = center.y - gapY - boxHeight
+    val belowTop = center.y + gapY
+
+    val candidates = listOf(
+        if (defaultLeft) clampRectToCircle(leftCandidateLeft, midTop) else clampRectToCircle(rightCandidateLeft, midTop),
+        if (defaultLeft) clampRectToCircle(rightCandidateLeft, midTop) else clampRectToCircle(leftCandidateLeft, midTop),
+        clampRectToCircle(centeredLeft, aboveTop),
+        clampRectToCircle(centeredLeft, belowTop)
+    )
+
+    var bestRect = candidates[0]
+    var bestOverlap = Float.MAX_VALUE
+    for (cand in candidates) {
+        var totalOverlap = 0f
+        for (existing in placedRects) {
+            totalOverlap += overlapArea(cand, existing)
+        }
+        if (totalOverlap < bestOverlap) {
+            bestOverlap = totalOverlap
+            bestRect = cand
+            if (totalOverlap == 0f) break
+        }
+    }
+
+    val margin = 2.dp.toPx()
+    placedRects.add(
+        RectF(
+            bestRect.left - margin,
+            bestRect.top - margin,
+            bestRect.right + margin,
+            bestRect.bottom + margin
+        )
+    )
+
+    labelPaint.textAlign = Paint.Align.LEFT
+    val drawX = bestRect.left + padX
+    val baselineY = bestRect.top + padY - fm.ascent
+
+    val nativeCanvas = drawContext.canvas.nativeCanvas
+    if (abs(labelRotationDeg) > 0.5f) {
+        nativeCanvas.withRotation(labelRotationDeg, bestRect.centerX(), bestRect.centerY()) {
             drawLabelPill(
                 text = primaryText,
-                x = labelX,
+                x = drawX,
                 baselineY = baselineY,
                 paint = labelPaint,
                 selected = isSelected,
                 paints = paints,
                 subText = subText,
-                subPaint = paints.aircraftSubLabelPaint
+                subPaint = subPaint
             )
         }
+    } else {
+        drawLabelPill(
+            text = primaryText,
+            x = drawX,
+            baselineY = baselineY,
+            paint = labelPaint,
+            selected = isSelected,
+            paints = paints,
+            subText = subText,
+            subPaint = subPaint
+        )
     }
 }

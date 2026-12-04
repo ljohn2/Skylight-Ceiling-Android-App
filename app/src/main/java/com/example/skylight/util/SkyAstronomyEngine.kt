@@ -197,8 +197,6 @@ object SkyAstronomyEngine {
                     )
                     if (entry.magnitude <= starMagLimit || entry.id in activeConstellationStarIds) {
                         starLookup[entry.id] = point
-                    }
-                    if (entry.magnitude <= starMagLimit) {
                         stars.add(point)
                     }
                 }
