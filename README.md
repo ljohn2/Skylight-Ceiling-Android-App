@@ -1,4 +1,4 @@
-# Skylight Android remote control
+# Skylight Android remote control and ADS-B radar preview
 
 Native Android remote control app for a [Skylight](https://github.com/cpaczek/skylight) Raspberry Pi ceiling projector (`skylight-server`), built with Kotlin and Jetpack Compose (Material 3) with no `WebView`.
 
@@ -9,6 +9,10 @@ Native Android remote control app for a [Skylight](https://github.com/cpaczek/sk
 | Control panel | Live preview | Local radio debug | Online feed debug |
 | :---: | :---: | :---: | :---: |
 | <img src="docs/screenshots/control-panel.png" alt="Skylight Android Control panel connected to skylight.local" width="210"> | <img src="docs/screenshots/live-preview.png" alt="Skylight Android Live Preview showing aircraft, runways, stars, and planets" width="210"> | <img src="docs/screenshots/radio-debug-local.png" alt="Skylight Android Local Radio Debug screen" width="210"> | <img src="docs/screenshots/radio-debug-online.png" alt="Skylight Android Online Feed Debug screen" width="210"> |
+
+## Install
+
+Download the latest signed APK from [Releases](https://github.com/ljohn2/Skylight-Ceiling-Android-App/releases/latest) (requires Android 7.0 / API 24 or newer). Connect your phone to the same Wi-Fi network as your Raspberry Pi, open the app, and tap Scan Wi-Fi or enter your Pi's address (such as `http://skylight.local:3000`).
 
 ## What the app does
 
