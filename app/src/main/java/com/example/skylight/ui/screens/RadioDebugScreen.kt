@@ -9,7 +9,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,11 +27,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
@@ -132,6 +132,7 @@ fun RadioDebugScreen(
     var searchQuery by remember { mutableStateOf("") }
     var onlyWithPosition by remember { mutableStateOf(false) }
     var endpointExpanded by remember { mutableStateOf(true) }
+    val listState = rememberLazyListState()
 
     val isRadioDump = uiState.debugMode == DebugSourceMode.RADIO_DUMP
     val accentColor = if (isRadioDump) TelemetryCyan else AltitudeTeal
@@ -176,6 +177,38 @@ fun RadioDebugScreen(
         }
     }
 
+    val aircraft = snapshot?.aircraft ?: emptyList()
+    val filteredAircraft = remember(aircraft, searchQuery, onlyWithPosition) {
+        aircraft.filter { ac ->
+            val matchesSearch = searchQuery.isBlank() ||
+                ac.hex.contains(searchQuery, ignoreCase = true) ||
+                (ac.flight?.contains(searchQuery, ignoreCase = true) == true) ||
+                (ac.squawk?.contains(searchQuery, ignoreCase = true) == true)
+            val matchesPos = !onlyWithPosition || ac.hasPosition
+            matchesSearch && matchesPos
+        }
+    }
+
+    val rawJson = snapshot?.rawJson ?: "{}"
+    val jsonChunks = remember(rawJson) {
+        val formatted = if (!rawJson.contains('\n') || rawJson.indexOf('\n') > 400) {
+            rawJson
+                .replace("},{", "},\n{")
+                .replace(":[{", ":[\n{")
+                .replace("}]", "}\n]")
+        } else {
+            rawJson
+        }
+        val lines = formatted.lineSequence().flatMap { line ->
+            if (line.length <= 160) {
+                sequenceOf(line)
+            } else {
+                line.chunkedSequence(160)
+            }
+        }.toList()
+        if (lines.isEmpty()) listOf("{}") else lines.chunked(24).map { it.joinToString("\n") }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -189,7 +222,7 @@ fun RadioDebugScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top Navigation Bar
+            // Top Navigation Bar (stays pinned while the rest of the debug screen scrolls smoothly)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -283,625 +316,674 @@ fun RadioDebugScreen(
                 }
             }
 
-            // Mode Selector: Radio Dump vs Web Feed (single-line, 48dp tall)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = isRadioDump,
-                    onClick = { onSetDebugMode(DebugSourceMode.RADIO_DUMP) },
-                    label = {
-                        Box(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Local Radio",
-                                fontWeight = if (isRadioDump) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TelemetryCyan,
-                        selectedLabelColor = ObsidianBlack,
-                        containerColor = DeepSpaceSurface,
-                        labelColor = LuminousIce
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("debug_mode_radio_chip")
-                )
-                FilterChip(
-                    selected = !isRadioDump,
-                    onClick = { onSetDebugMode(DebugSourceMode.WEB_FEED) },
-                    label = {
-                        Box(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Online Feed",
-                                fontWeight = if (!isRadioDump) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = AltitudeTeal,
-                        selectedLabelColor = ObsidianBlack,
-                        containerColor = DeepSpaceSurface,
-                        labelColor = LuminousIce
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("debug_mode_web_chip")
-                )
-            }
-
-            // Collapsible Endpoint Configuration Card with Skylight URL Picker
-            Card(
-                colors = CardDefaults.cardColors(containerColor = DeepSpaceSurface),
-                shape = RoundedCornerShape(14.dp),
+            // Unified scrollable body so endpoint controls, stats, tabs, aircraft cards,
+            // and raw JSON all scroll cleanly together without cramping or nested scroll traps.
+            LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, GridLineBlue, RoundedCornerShape(14.dp))
+                    .weight(1f),
+                contentPadding = PaddingValues(bottom = 24.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                // Mode Selector: Radio Dump vs Web Feed (single-line, 48dp tall)
+                item(key = "mode_selector") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 40.dp)
-                            .clickable { endpointExpanded = !endpointExpanded },
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isRadioDump) {
-                                    "RECEIVER FEED URL"
-                                } else {
-                                    "ONLINE FEED URL"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = accentColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (!endpointExpanded) {
-                                Text(
-                                    text = currentUrl,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    color = MutedSlate,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (!endpointExpanded) {
-                                IconButton(
-                                    onClick = onFetch,
-                                    enabled = !isLoading,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("radio_quick_fetch_button")
+                        FilterChip(
+                            selected = isRadioDump,
+                            onClick = { onSetDebugMode(DebugSourceMode.RADIO_DUMP) },
+                            label = {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    if (isLoading) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp,
-                                            color = accentColor
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Default.Refresh,
-                                            contentDescription = stringResource(R.string.btn_radio_fetch),
-                                            tint = accentColor
-                                        )
-                                    }
-                                }
-                            }
-                            IconButton(
-                                onClick = { endpointExpanded = !endpointExpanded },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("toggle_endpoint_card_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (endpointExpanded) {
-                                        Icons.Default.KeyboardArrowUp
-                                    } else {
-                                        Icons.Default.KeyboardArrowDown
-                                    },
-                                    contentDescription = if (endpointExpanded) {
-                                        "Collapse endpoint controls"
-                                    } else {
-                                        "Expand endpoint controls"
-                                    },
-                                    tint = MutedSlate
-                                )
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(visible = endpointExpanded) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                UrlPickerTextField(
-                                    value = currentUrl,
-                                    onValueChange = onSetUrl,
-                                    presets = activePresets,
-                                    onSelectPreset = { preset ->
-                                        onSetUrl(preset.url)
-                                        onFetch()
-                                    },
-                                    placeholder = if (isRadioDump) {
-                                        if (supportsFileRadioUrl) {
-                                            "${uiState.piUrl.trim().removeSuffix("/")}/api/aircraft"
-                                        } else {
-                                            RadioDebugClient.DEFAULT_RADIO_URL
-                                        }
-                                    } else {
-                                        "https://opendata.adsb.fi/api/v3/lat/.../lon/.../dist/..."
-                                    },
-                                    accentColor = accentColor,
-                                    fieldTestTag = "debug_endpoint_url_input",
-                                    pickerTestTag = "debug_endpoint_url_picker",
-                                    modifier = Modifier.weight(1f)
-                                )
-
-                                Button(
-                                    onClick = onFetch,
-                                    enabled = !isLoading,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = accentColor,
-                                        contentColor = ObsidianBlack
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 52.dp)
-                                        .testTag("radio_fetch_button")
-                                ) {
-                                    if (isLoading) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = ObsidianBlack
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Default.Refresh,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = stringResource(R.string.btn_radio_fetch),
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
+                                        text = "Local Radio",
+                                        fontWeight = if (isRadioDump) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                            }
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = TelemetryCyan,
+                                selectedLabelColor = ObsidianBlack,
+                                containerColor = DeepSpaceSurface,
+                                labelColor = LuminousIce
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("debug_mode_radio_chip")
+                        )
+                        FilterChip(
+                            selected = !isRadioDump,
+                            onClick = { onSetDebugMode(DebugSourceMode.WEB_FEED) },
+                            label = {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Online Feed",
+                                        fontWeight = if (!isRadioDump) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AltitudeTeal,
+                                selectedLabelColor = ObsidianBlack,
+                                containerColor = DeepSpaceSurface,
+                                labelColor = LuminousIce
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("debug_mode_web_chip")
+                        )
+                    }
+                }
 
-                            UrlActiveHelperCaption(
-                                currentUrl = currentUrl,
-                                presets = activePresets,
-                                customHelperText = if (isRadioDump) {
-                                    "Custom feed — expects standard dump1090 or readsb aircraft.json."
-                                } else {
-                                    "Custom feed — expects flight JSON with an aircraft or ac list."
-                                },
-                                accentColor = accentColor
-                            )
-
-                            UrlPresetChipsRow(
-                                currentUrl = currentUrl,
-                                presets = activePresets,
-                                onSelectPreset = { preset ->
-                                    onSetUrl(preset.url)
-                                    onFetch()
-                                },
-                                accentColor = accentColor,
-                                tagPrefix = if (isRadioDump) "debug_radio_preset" else "debug_web_preset"
-                            )
-
-                            // Full-row clickable Auto-Refresh Toggle
+                // Collapsible Endpoint Configuration Card with Skylight URL Picker
+                item(key = "endpoint_card") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = DeepSpaceSurface),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .border(1.dp, GridLineBlue, RoundedCornerShape(14.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onToggleRefresh(!autoRefresh) }
-                                    .padding(horizontal = 4.dp),
+                                    .heightIn(min = 40.dp)
+                                    .clickable { endpointExpanded = !endpointExpanded },
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = stringResource(R.string.btn_radio_auto_refresh),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Medium,
-                                        color = LuminousIce
-                                    )
-                                    Text(
                                         text = if (isRadioDump) {
-                                            "Refreshes your local radio feed every 2.5 seconds."
+                                            "RECEIVER FEED URL"
                                         } else {
-                                            "Refreshes the online flight feed every 3 seconds."
+                                            "ONLINE FEED URL"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MutedSlate,
-                                        maxLines = 2,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accentColor,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (!endpointExpanded) {
+                                        Text(
+                                            text = currentUrl,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            color = MutedSlate,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Switch(
-                                    checked = autoRefresh,
-                                    onCheckedChange = { onToggleRefresh(it) },
-                                    colors = skylightSwitchColors(accentColor),
-                                    modifier = Modifier.testTag("radio_auto_refresh_toggle")
-                                )
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (!endpointExpanded) {
+                                        IconButton(
+                                            onClick = onFetch,
+                                            enabled = !isLoading,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("radio_quick_fetch_button")
+                                        ) {
+                                            if (isLoading) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = accentColor
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Default.Refresh,
+                                                    contentDescription = stringResource(R.string.btn_radio_fetch),
+                                                    tint = accentColor
+                                                )
+                                            }
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { endpointExpanded = !endpointExpanded },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("toggle_endpoint_card_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (endpointExpanded) {
+                                                Icons.Default.KeyboardArrowUp
+                                            } else {
+                                                Icons.Default.KeyboardArrowDown
+                                            },
+                                            contentDescription = if (endpointExpanded) {
+                                                "Collapse endpoint controls"
+                                            } else {
+                                                "Expand endpoint controls"
+                                            },
+                                            tint = MutedSlate
+                                        )
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = endpointExpanded) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        UrlPickerTextField(
+                                            value = currentUrl,
+                                            onValueChange = onSetUrl,
+                                            presets = activePresets,
+                                            onSelectPreset = { preset ->
+                                                onSetUrl(preset.url)
+                                                onFetch()
+                                            },
+                                            placeholder = if (isRadioDump) {
+                                                if (supportsFileRadioUrl) {
+                                                    "${uiState.piUrl.trim().removeSuffix("/")}/api/aircraft"
+                                                } else {
+                                                    RadioDebugClient.DEFAULT_RADIO_URL
+                                                }
+                                            } else {
+                                                "https://opendata.adsb.fi/api/v3/lat/.../lon/.../dist/..."
+                                            },
+                                            accentColor = accentColor,
+                                            fieldTestTag = "debug_endpoint_url_input",
+                                            pickerTestTag = "debug_endpoint_url_picker",
+                                            modifier = Modifier.weight(1f)
+                                        )
+
+                                        Button(
+                                            onClick = onFetch,
+                                            enabled = !isLoading,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = accentColor,
+                                                contentColor = ObsidianBlack
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 52.dp)
+                                                .testTag("radio_fetch_button")
+                                        ) {
+                                            if (isLoading) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = ObsidianBlack
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Default.Refresh,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = stringResource(R.string.btn_radio_fetch),
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+
+                                    UrlActiveHelperCaption(
+                                        currentUrl = currentUrl,
+                                        presets = activePresets,
+                                        customHelperText = if (isRadioDump) {
+                                            "Custom feed — expects standard dump1090 or readsb aircraft.json."
+                                        } else {
+                                            "Custom feed — expects flight JSON with an aircraft or ac list."
+                                        },
+                                        accentColor = accentColor
+                                    )
+
+                                    UrlPresetChipsRow(
+                                        currentUrl = currentUrl,
+                                        presets = activePresets,
+                                        onSelectPreset = { preset ->
+                                            onSetUrl(preset.url)
+                                            onFetch()
+                                        },
+                                        accentColor = accentColor,
+                                        tagPrefix = if (isRadioDump) "debug_radio_preset" else "debug_web_preset"
+                                    )
+
+                                    // Full-row clickable Auto-Refresh Toggle
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onToggleRefresh(!autoRefresh) }
+                                            .padding(horizontal = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = stringResource(R.string.btn_radio_auto_refresh),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = LuminousIce
+                                            )
+                                            Text(
+                                                text = if (isRadioDump) {
+                                                    "Refreshes your local radio feed every 2.5 seconds."
+                                                } else {
+                                                    "Refreshes the online flight feed every 3 seconds."
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MutedSlate,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Switch(
+                                            checked = autoRefresh,
+                                            onCheckedChange = { onToggleRefresh(it) },
+                                            colors = skylightSwitchColors(accentColor),
+                                            modifier = Modifier.testTag("radio_auto_refresh_toggle")
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // Error display with diagnostic hint
-            if (currentError != null) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = EmergencyCoral.copy(alpha = 0.15f)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, EmergencyCoral.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                        .testTag("radio_error_banner")
-                ) {
+                // Error display with diagnostic hint
+                if (currentError != null) {
+                    item(key = "error_banner") {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = EmergencyCoral.copy(alpha = 0.15f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp)
+                                .border(1.dp, EmergencyCoral.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                .testTag("radio_error_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = EmergencyCoral,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Failed to load telemetry: $currentError",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = EmergencyCoral,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (isRadioDump && currentUrl.contains("localhost")) {
+                                        Text(
+                                            text = "Tip: Pick a LAN preset above or use 10.0.2.2:8080 inside an emulator.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MutedSlate
+                                        )
+                                    } else if (isRadioDump && (currentUrl.contains(":8080") || currentUrl.startsWith("file:", ignoreCase = true))) {
+                                        Text(
+                                            text = "Tip: Newer Pi installs read dump1090 via file:// with no :8080 server — pick the Skylight Pi (/api/aircraft) preset above.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MutedSlate
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Radio Stats Pill Row (crisp labels that fit 360dp without clipping)
+                item(key = "stats_row") {
                     Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Warning,
-                            contentDescription = null,
-                            tint = EmergencyCoral,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Failed to load telemetry: $currentError",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = EmergencyCoral,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            if (isRadioDump && currentUrl.contains("localhost")) {
-                                Text(
-                                    text = "Tip: Pick a LAN preset above or use 10.0.2.2:8080 inside an emulator.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MutedSlate
-                                )
-                            } else if (isRadioDump && (currentUrl.contains(":8080") || currentUrl.startsWith("file:", ignoreCase = true))) {
-                                Text(
-                                    text = "Tip: Newer Pi installs read dump1090 via file:// with no :8080 server — pick the Skylight Pi (/api/aircraft) preset above.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MutedSlate
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Radio Stats Pill Row (crisp labels that fit 360dp without clipping)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                RadioStatPill(
-                    label = "Msgs",
-                    value = snapshot?.totalMessages?.toString() ?: "—",
-                    accentColor = TelemetryCyan,
-                    modifier = Modifier.weight(1f)
-                )
-                RadioStatPill(
-                    label = "Planes",
-                    value = snapshot?.totalCount?.toString() ?: "0",
-                    accentColor = AltitudeSkyBlue,
-                    modifier = Modifier.weight(1f)
-                )
-                RadioStatPill(
-                    label = "GPS",
-                    value = snapshot?.positionedCount?.toString() ?: "0",
-                    accentColor = AltitudeTeal,
-                    modifier = Modifier.weight(1f)
-                )
-                RadioStatPill(
-                    label = "RSSI",
-                    value = snapshot?.averageRssi?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
-                    accentColor = AltitudeGold,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            // Tab Selector: Aircraft Telemetry vs Raw JSON
-            SecondaryTabRow(
-                selectedTabIndex = selectedTab,
-                containerColor = DeepSpaceSurface,
-                contentColor = accentColor,
-                indicator = {
-                    TabRowDefaults.SecondaryIndicator(
-                        modifier = Modifier.tabIndicatorOffset(selectedTab),
-                        color = accentColor,
-                        height = 3.dp
-                    )
-                },
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .border(1.dp, GridLineBlue, RoundedCornerShape(10.dp))
-            ) {
-                Tab(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    text = {
-                        Text(
-                            text = "${stringResource(R.string.tab_aircraft_list)} (${snapshot?.aircraft?.size ?: 0})",
-                            fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("tab_aircraft_telemetry")
-                )
-                Tab(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    text = {
-                        Text(
-                            text = stringResource(R.string.tab_raw_json),
-                            fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("tab_raw_json")
-                )
-            }
-
-            // Tab content
-            if (selectedTab == 0) {
-                val aircraft = snapshot?.aircraft ?: emptyList()
-                val filtered = remember(aircraft, searchQuery, onlyWithPosition) {
-                    aircraft.filter { ac ->
-                        val matchesSearch = searchQuery.isBlank() ||
-                                ac.hex.contains(searchQuery, ignoreCase = true) ||
-                                (ac.flight?.contains(searchQuery, ignoreCase = true) == true) ||
-                                (ac.squawk?.contains(searchQuery, ignoreCase = true) == true)
-                        val matchesPos = !onlyWithPosition || ac.hasPosition
-                        matchesSearch && matchesPos
-                    }
-                }
-
-                // Filter & Search Controls
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = {
-                            Text(
-                                text = stringResource(R.string.search_aircraft_hint),
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = MutedSlate,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        singleLine = true,
-                        colors = skylightTextFieldColors(accentColor),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("aircraft_search_input")
-                    )
-
-                    FilterChip(
-                        selected = onlyWithPosition,
-                        onClick = { onlyWithPosition = !onlyWithPosition },
-                        label = {
-                            Text(
-                                text = "GPS Only",
-                                fontSize = 12.sp,
-                                maxLines = 1
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AltitudeTeal,
-                            selectedLabelColor = ObsidianBlack,
-                            containerColor = ElevatedCockpitSurface,
-                            labelColor = LuminousIce
-                        ),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("filter_gps_only_chip")
-                    )
-                }
-
-                if (filtered.isEmpty()) {
-                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(DeepSpaceSurface)
-                            .border(1.dp, GridLineBlue, RoundedCornerShape(12.dp))
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
+                            .padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Info,
-                                contentDescription = null,
-                                tint = MutedSlate,
-                                modifier = Modifier.size(44.dp)
+                        RadioStatPill(
+                            label = "Msgs",
+                            value = snapshot?.totalMessages?.toString() ?: "—",
+                            accentColor = TelemetryCyan,
+                            modifier = Modifier.weight(1f)
+                        )
+                        RadioStatPill(
+                            label = "Planes",
+                            value = snapshot?.totalCount?.toString() ?: "0",
+                            accentColor = AltitudeSkyBlue,
+                            modifier = Modifier.weight(1f)
+                        )
+                        RadioStatPill(
+                            label = "GPS",
+                            value = snapshot?.positionedCount?.toString() ?: "0",
+                            accentColor = AltitudeTeal,
+                            modifier = Modifier.weight(1f)
+                        )
+                        RadioStatPill(
+                            label = "RSSI",
+                            value = snapshot?.averageRssi?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
+                            accentColor = AltitudeGold,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Tab Selector: Aircraft Telemetry vs Raw JSON
+                item(key = "tab_row") {
+                    SecondaryTabRow(
+                        selectedTabIndex = selectedTab,
+                        containerColor = DeepSpaceSurface,
+                        contentColor = accentColor,
+                        indicator = {
+                            TabRowDefaults.SecondaryIndicator(
+                                modifier = Modifier.tabIndicatorOffset(selectedTab),
+                                color = accentColor,
+                                height = 3.dp
                             )
-                            Text(
-                                text = stringResource(R.string.empty_aircraft),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MutedSlate
-                            )
-                            if (snapshot == null) {
+                        },
+                        modifier = Modifier
+                            .padding(bottom = 12.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(1.dp, GridLineBlue, RoundedCornerShape(10.dp))
+                    ) {
+                        Tab(
+                            selected = selectedTab == 0,
+                            onClick = { selectedTab = 0 },
+                            text = {
                                 Text(
-                                    text = "Tap Fetch or pick a preset above",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = accentColor
+                                    text = "${stringResource(R.string.tab_aircraft_list)} (${snapshot?.aircraft?.size ?: 0})",
+                                    fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("tab_aircraft_telemetry")
+                        )
+                        Tab(
+                            selected = selectedTab == 1,
+                            onClick = { selectedTab = 1 },
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.tab_raw_json),
+                                    fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("tab_raw_json")
+                        )
+                    }
+                }
+
+                // Tab content rendered directly in the unified LazyColumn
+                if (selectedTab == 0) {
+                    // Filter & Search Controls
+                    item(key = "aircraft_search") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = {
+                                    Text(
+                                        text = stringResource(R.string.search_aircraft_hint),
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = null,
+                                        tint = MutedSlate,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                singleLine = true,
+                                colors = skylightTextFieldColors(accentColor),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("aircraft_search_input")
+                            )
+
+                            FilterChip(
+                                selected = onlyWithPosition,
+                                onClick = { onlyWithPosition = !onlyWithPosition },
+                                label = {
+                                    Text(
+                                        text = "GPS Only",
+                                        fontSize = 12.sp,
+                                        maxLines = 1
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AltitudeTeal,
+                                    selectedLabelColor = ObsidianBlack,
+                                    containerColor = ElevatedCockpitSurface,
+                                    labelColor = LuminousIce
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("filter_gps_only_chip")
+                            )
+                        }
+                    }
+
+                    if (filteredAircraft.isEmpty()) {
+                        item(key = "aircraft_empty") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 180.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(DeepSpaceSurface)
+                                    .border(1.dp, GridLineBlue, RoundedCornerShape(12.dp))
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Info,
+                                        contentDescription = null,
+                                        tint = MutedSlate,
+                                        modifier = Modifier.size(44.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.empty_aircraft),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MutedSlate
+                                    )
+                                    if (snapshot == null) {
+                                        Text(
+                                            text = "Tap Fetch or pick a preset above",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = accentColor
+                                        )
+                                    }
+                                }
                             }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = filteredAircraft,
+                            key = { index, ac -> "ac_${ac.hex}_$index" }
+                        ) { _, ac ->
+                            RadioAircraftCard(
+                                ac = ac,
+                                modifier = Modifier.padding(bottom = 10.dp)
+                            )
                         }
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        itemsIndexed(filtered, key = { index, ac -> "${ac.hex}_$index" }) { _, ac ->
-                            RadioAircraftCard(ac = ac)
-                        }
-                    }
-                }
-            } else {
-                // Raw JSON Inspector View
-                val rawJson = snapshot?.rawJson ?: "{}"
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val timestampText = snapshot?.let {
-                            SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(it.fetchTimestampMillis))
-                        } ?: "—"
-                        Text(
-                            text = "Received $timestampText · ${rawJson.length} B",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MutedSlate,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        Button(
-                            onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                clipboard?.setPrimaryClip(ClipData.newPlainText("Skylight JSON", rawJson))
-                                Toast.makeText(
-                                    context,
-                                    context.getString(R.string.msg_json_copied),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ElevatedCockpitSurface,
-                                contentColor = TelemetryCyan
-                            ),
+                    // Raw JSON Inspector Toolbar
+                    item(key = "json_toolbar") {
+                        Row(
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("copy_raw_json_button")
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            val timestampText = snapshot?.let {
+                                SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(it.fetchTimestampMillis))
+                            } ?: "—"
                             Text(
-                                text = stringResource(R.string.btn_copy_json),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
+                                text = "Received $timestampText · ${rawJson.length} B",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MutedSlate,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Button(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("Skylight JSON", rawJson))
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.msg_json_copied),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ElevatedCockpitSurface,
+                                    contentColor = TelemetryCyan
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("copy_raw_json_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.btn_copy_json),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
 
-                    val jsonLines = remember(rawJson) {
-                        rawJson.lineSequence().flatMap { line ->
-                            if (line.length <= 240) {
-                                sequenceOf(line)
-                            } else {
-                                line.chunkedSequence(240)
-                            }
-                        }.take(800).toList()
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(DeepSpaceSurface)
-                            .border(1.dp, GridLineBlue, RoundedCornerShape(12.dp))
-                            .padding(14.dp)
-                    ) {
-                        SelectionContainer {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .testTag("raw_json_text_view")
-                            ) {
-                                itemsIndexed(jsonLines) { _, line ->
-                                    Text(
-                                        text = line,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp,
-                                        color = LuminousIce,
-                                        lineHeight = 16.sp
+                    // Raw JSON rendered in seamless lazy chunks directly in the unified LazyColumn
+                    // (no nested scrollable inside SelectionContainer, so vertical scrolling is always smooth).
+                    itemsIndexed(
+                        items = jsonChunks,
+                        key = { index, _ -> "json_chunk_$index" }
+                    ) { index, chunk ->
+                        val isFirst = index == 0
+                        val isLast = index == jsonChunks.lastIndex
+                        val chunkShape = RoundedCornerShape(
+                            topStart = if (isFirst) 12.dp else 0.dp,
+                            topEnd = if (isFirst) 12.dp else 0.dp,
+                            bottomStart = if (isLast) 12.dp else 0.dp,
+                            bottomEnd = if (isLast) 12.dp else 0.dp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(chunkShape)
+                                .background(DeepSpaceSurface)
+                                .drawBehind {
+                                    val strokePx = 1.dp.toPx()
+                                    val half = strokePx / 2f
+                                    // Left & right edges for continuous card frame
+                                    drawLine(
+                                        color = GridLineBlue,
+                                        start = Offset(half, 0f),
+                                        end = Offset(half, size.height),
+                                        strokeWidth = strokePx
                                     )
+                                    drawLine(
+                                        color = GridLineBlue,
+                                        start = Offset(size.width - half, 0f),
+                                        end = Offset(size.width - half, size.height),
+                                        strokeWidth = strokePx
+                                    )
+                                    if (isFirst) {
+                                        drawLine(
+                                            color = GridLineBlue,
+                                            start = Offset(0f, half),
+                                            end = Offset(size.width, half),
+                                            strokeWidth = strokePx
+                                        )
+                                    }
+                                    if (isLast) {
+                                        drawLine(
+                                            color = GridLineBlue,
+                                            start = Offset(0f, size.height - half),
+                                            end = Offset(size.width, size.height - half),
+                                            strokeWidth = strokePx
+                                        )
+                                    }
                                 }
+                                .padding(
+                                    start = 14.dp,
+                                    end = 14.dp,
+                                    top = if (isFirst) 12.dp else 0.dp,
+                                    bottom = if (isLast) 12.dp else 0.dp
+                                )
+                                .then(if (isFirst) Modifier.testTag("raw_json_text_view") else Modifier)
+                        ) {
+                            SelectionContainer {
+                                Text(
+                                    text = chunk,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = LuminousIce,
+                                    lineHeight = 16.sp
+                                )
                             }
                         }
                     }
