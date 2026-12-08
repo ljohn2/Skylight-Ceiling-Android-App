@@ -4,6 +4,12 @@ Native Android remote control app for a [Skylight](https://github.com/cpaczek/sk
 
 > This is an independent third-party Android app maintained by `ljohn2`. It is not affiliated with, endorsed by, or maintained by Cameron Paczek (`cpaczek/skylight`) or `skylightceiling.com`. It works with both the original `cpaczek/skylight` server and my [`ljohn2/skylight`](https://github.com/ljohn2/skylight) fork, automatically showing or hiding server-specific controls based on what the connected Pi reports.
 
+## Screenshots
+
+| Control panel | Live preview | Local radio debug | Online feed debug |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/control-panel.png" alt="Skylight Android Control panel connected to skylight.local" width="210"> | <img src="docs/screenshots/live-preview.png" alt="Skylight Android Live Preview showing aircraft, runways, stars, and planets" width="210"> | <img src="docs/screenshots/radio-debug-local.png" alt="Skylight Android Local Radio Debug screen" width="210"> | <img src="docs/screenshots/radio-debug-online.png" alt="Skylight Android Online Feed Debug screen" width="210"> |
+
 ## What the app does
 
 The app replaces the Pi's `/control` web page with a native Android control panel, a live radar preview, and a radio/API debug screen over your local network (default `http://skylight.local:3000`).
