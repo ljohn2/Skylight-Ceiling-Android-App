@@ -109,7 +109,6 @@ import com.example.skylight.model.LabelDensity
 import com.example.skylight.model.LocationDisplay
 import com.example.skylight.model.LocationProfile
 import com.example.skylight.model.NameDisplay
-import com.example.skylight.model.ProjectionMode
 import com.example.skylight.model.RadioPresetTarget
 import com.example.skylight.model.RadioUrlPresets
 import com.example.skylight.model.SkylightConfig
@@ -144,7 +143,6 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val CONTROL_SECTIONS = listOf(
-    "Connection",
     "Location",
     "Data Source",
     "Calibration",
@@ -183,8 +181,12 @@ fun ControlPanelScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    val sections = CONTROL_SECTIONS
-    val activeSectionIndex by remember(listState) {
+    val sections = remember(uiState.piConnected) {
+        val first = if (uiState.piConnected) listOf("Projector", "Connection")
+                    else listOf("Connection", "Projector")
+        first + CONTROL_SECTIONS
+    }
+    val activeSectionIndex by remember(listState, sections) {
         androidx.compose.runtime.derivedStateOf {
             if (!listState.canScrollForward && listState.canScrollBackward) sections.lastIndex
             else listState.firstVisibleItemIndex.coerceIn(sections.indices)
@@ -334,7 +336,7 @@ fun ControlPanelScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 SkylightScreenHeader(
-                    title = "Settings",
+                    title = "Controls",
                     subtitle = if (uiState.piConnected) {
                         "Connected · ${uiState.status.source.label}"
                     } else {
@@ -390,8 +392,15 @@ fun ControlPanelScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // 0. Raspberry Pi Server URL & Connection Card
-                item(key = "section_pi_url") {
+                // Use positional keys for these two rows so reconnecting at the top
+                // reveals the projector instead of anchoring the list to Connection.
+                fun projector() {
+                    item {
+                        ProjectorControls(cfg, onUpdateConfig)
+                    }
+                }
+                if (uiState.piConnected) projector()
+                item {
                     ControlSectionCard(
                         title = "Connection",
                         subtitle = if (uiState.piConnected) {
@@ -714,7 +723,9 @@ fun ControlPanelScreen(
                     }
                 }
 
-                // 1. Location & Runways Section
+                if (!uiState.piConnected) projector()
+
+                // Location & Runways Section
                 item(key = "section_location") {
                     ControlSectionCard(
                         title = "Location and runways",
@@ -1068,7 +1079,7 @@ fun ControlPanelScreen(
                     }
                 }
 
-                // 2. Source Section (Local Radio vs Online Feed + Skylight GitHub URL Pickers)
+                // Source Section (Local Radio vs Online Feed + Skylight GitHub URL Pickers)
                 item(key = "section_source") {
                     ControlSectionCard(
                         title = "Flight data source",
@@ -1179,42 +1190,12 @@ fun ControlPanelScreen(
                     }
                 }
 
-                // 3. Calibration & Projection Section
+                // Calibration & Projection Section
                 item(key = "section_calibration") {
                     ControlSectionCard(
-                        title = "Calibration and projection",
+                        title = "Calibration",
                         subtitle = "Align the projection with your ceiling and room orientation."
                     ) {
-                        Text(
-                            text = "Projection Mode",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = AltitudeGold
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ProjectionMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = cfg.projectionMode == mode,
-                                    onClick = { onUpdateConfig { it.copy(projectionMode = mode) } },
-                                    label = { Text(mode.label, maxLines = 1) },
-                                    colors = skylightFilterChipColors(),
-                                    modifier = Modifier
-                                        .heightIn(min = 40.dp)
-                                        .testTag("projection_chip_${mode.wireValue}")
-                                )
-                            }
-                        }
-                        Text(
-                            text = when (cfg.projectionMode) {
-                                ProjectionMode.MAP -> "Top-down map view—best for reading distances and range rings."
-                                ProjectionMode.SKY -> "Look-up dome view matching where planes appear overhead."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MutedSlate
-                        )
-
                         LabeledSlider(
                             label = "Compass Rotation",
                             description = "Rotate the map so North lines up with your room.",
@@ -1331,14 +1312,14 @@ fun ControlPanelScreen(
                     }
                 }
 
-                // 4. Visuals & Theme Section
+                // Visuals & Theme Section
                 item(key = "section_visuals") {
                     ControlSectionCard(
                         title = "Visuals and theme",
-                        subtitle = "Adjust brightness, icon size, flight trails, and colors."
+                        subtitle = "Choose a projector theme, icon size, trail length and colors."
                     ) {
                         Text(
-                            text = "Color Theme",
+                            text = "Projector theme",
                             style = MaterialTheme.typography.labelLarge,
                             color = AltitudeGold
                         )
@@ -1369,18 +1350,8 @@ fun ControlPanelScreen(
                         )
 
                         LabeledSlider(
-                            label = "Brightness",
-                            description = "Dim the projection at night without touching projector settings.",
-                            valueText = "${(cfg.brightness * 100).roundToInt()}%",
-                            value = cfg.brightness,
-                            onValueChange = { b -> onUpdateConfig { it.copy(brightness = b) } },
-                            valueRange = 0.1f..1.0f,
-                            tag = "brightness_slider"
-                        )
-
-                        LabeledSlider(
                             label = "Aircraft Glyph Size",
-                            description = "Scales aircraft icons on Live Preview and the Pi display.",
+                            description = "Scales aircraft icons on Sky and the Pi display.",
                             valueText = "${cfg.glyphSizePx} px",
                             value = cfg.glyphSizePx.toFloat(),
                             onValueChange = { px -> onUpdateConfig { it.copy(glyphSizePx = px.roundToInt()) } },
@@ -1429,7 +1400,7 @@ fun ControlPanelScreen(
                     }
                 }
 
-                // 5. Labels, Units & Routes Section
+                // Labels, Units & Routes Section
                 item(key = "section_labels") {
                     ControlSectionCard(
                         title = "Labels, units and routes",
@@ -1701,7 +1672,7 @@ fun ControlPanelScreen(
                     }
                 }
 
-                // 6. Filtering & Motion Section
+                // Filtering & Motion Section
                 item(key = "section_filtering") {
                     ControlSectionCard(
                         title = "Filtering and motion",
@@ -1799,7 +1770,7 @@ fun ControlPanelScreen(
                     }
                 }
 
-                // 7. Overlays & Sky Layer Section
+                // Overlays & Sky Layer Section
                 item(key = "section_overlays") {
                     ControlSectionCard(
                         title = "Overlays and sky",
@@ -2073,7 +2044,7 @@ fun ControlPanelScreen(
                     }
                 }
 
-                // 8. System Section
+                // System Section
                 item(key = "section_system") {
                     ControlSectionCard(
                         title = "System",

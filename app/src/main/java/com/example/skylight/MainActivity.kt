@@ -123,12 +123,11 @@ fun SkylightControlApp(
             if (!hideBottomBar) {
                 NavigationBar(containerColor = DeepSpaceSurface, tonalElevation = 0.dp) {
                     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-                    listOf(AppScreen.HOME, AppScreen.LIVE_RADAR, AppScreen.RADIO_DEBUG, AppScreen.CONTROL_PANEL).forEach { page ->
+                    listOf(AppScreen.CONTROL_PANEL, AppScreen.LIVE_RADAR, AppScreen.RADIO_DEBUG).forEach { page ->
                         val (title, tag) = when (page) {
-                            AppScreen.HOME -> "Home" to "home"
                             AppScreen.LIVE_RADAR -> "Sky" to "live_preview"
                             AppScreen.RADIO_DEBUG -> "Aircraft" to "radio_debug"
-                            AppScreen.CONTROL_PANEL -> "Settings" to "control"
+                            AppScreen.CONTROL_PANEL -> "Controls" to "control"
                         }
                         NavigationBarItem(
                             selected = uiState.currentScreen == page,
@@ -154,10 +153,6 @@ fun SkylightControlApp(
     ) { innerPadding ->
         androidx.activity.compose.BackHandler(uiState.currentScreen == AppScreen.CONTROL_PANEL) { viewModel.navigateBack() }
         when (uiState.currentScreen) {
-            AppScreen.HOME -> com.example.skylight.ui.screens.NightHome(
-                uiState, viewModel::updateConfig, viewModel::navigateTo,
-                Modifier.fillMaxSize().padding(innerPadding)
-            )
             AppScreen.CONTROL_PANEL -> {
                 ControlPanelScreen(
                     uiState = uiState,

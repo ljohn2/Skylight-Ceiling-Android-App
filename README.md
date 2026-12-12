@@ -10,27 +10,29 @@ I maintain this independent Android app as `ljohn2`. Cameron Paczek and `skyligh
 
 1. Open `app-release.apk` on a phone running Android 7.0 (API 24) or newer.
 2. Connect your phone to the same Wi-Fi network as the Pi running `skylight-server`.
-3. Open **Settings** in Skylight and expand **Connection**. Tap **Scan Wi-Fi** or enter your Pi's address, such as `http://skylight.local:3000`.
+3. Open **Controls** in Skylight and expand **Connection**. Tap **Scan Wi-Fi** or enter your Pi's address, such as `http://skylight.local:3000`.
 
-## Home and Sky
+## Controls and Sky
 
-| Home | Sky |
+| Controls | Sky |
 | :---: | :---: |
-| [<img src="docs/screenshots/home.png" width="300" alt="Skylight Home with the San Francisco Bay sky, brightness at 80% and Flat Map selected">](docs/screenshots/home.png) | [<img src="docs/screenshots/sky.png" width="300" alt="Sky radar with six aircraft, stars and a 25-mile range">](docs/screenshots/sky.png) |
+| [<img src="docs/screenshots/home.png" width="300" alt="Projector controls with brightness at 80% and Flat Map selected">](docs/screenshots/home.png) | [<img src="docs/screenshots/sky.png" width="300" alt="Sky radar with six aircraft, stars and a 25-mile range">](docs/screenshots/sky.png) |
 
-Home shows the sky for your chosen location, the active feed and the aircraft count. Pick Flat Map for distances or Sky Dome for the view overhead. Tap Ambient, Telemetry or Focus to change the theme.
+Skylight opens on **Controls**. When the Pi is connected, adjust brightness or switch between Flat Map for distances and Sky Dome for the view overhead. When offline, Connection comes first.
+
+Under **Go to section → Visuals**, choose Ambient, Telemetry or Focus. This sends a theme to the Pi. The phone's Sky view keeps its own colors.
 
 To keep a combination you like, tap **+ Save scene** and give it a name. A scene saves the theme, brightness and projection mode on your phone. Tap its name to restore all three.
 
-Tap **Open sky** to see the radar. Pinch to zoom, double-tap to reset the range, or tap an aircraft to open its flight details. You can pause updates or switch to full screen. Aircraft labels get priority when the sky gets crowded.
+Tap **Sky** to see the radar. Pinch to zoom, double-tap to reset the range, or tap an aircraft to open its flight details. You can pause updates or switch to full screen. Aircraft labels get priority when the sky gets crowded.
 
 **Display settings** lets you switch feeds, mirror the view, resize aircraft icons and toggle overlays. The preview uses your projector's filters, units and rotation. In Flat Map, aircraft outside the selected range stay off the radar.
 
-## Aircraft and Settings
+## Aircraft and Visuals
 
-| Aircraft | Settings |
+| Aircraft | Visuals |
 | :---: | :---: |
-| [<img src="docs/screenshots/aircraft.png" width="300" alt="Local Radio aircraft list with callsigns, altitude, speed and track">](docs/screenshots/aircraft.png) | [<img src="docs/screenshots/settings.png" width="300" alt="Connection, location, flight data and projector calibration controls">](docs/screenshots/settings.png) |
+| [<img src="docs/screenshots/aircraft.png" width="300" alt="Local Radio aircraft list with callsigns, altitude, speed and track">](docs/screenshots/aircraft.png) | [<img src="docs/screenshots/settings.png" width="300" alt="Projector themes, aircraft size, trails and custom colors">](docs/screenshots/settings.png) |
 
 The screenshots use simulated flights and a test receiver on an Android emulator. Use your own Pi's address when you connect.
 
@@ -53,7 +55,7 @@ The Android app uses Kotlin and Jetpack Compose (Material 3). It talks to the Pi
 
 ## Project structure
 
-- `app/src/main/java/com/example/skylight/MainActivity.kt`: app entry point, bottom navigation (`NightHome`, `LiveRadarScreen`, `RadioDebugScreen`, `ControlPanelScreen`), and runtime location/LAN permission handling.
+- `app/src/main/java/com/example/skylight/MainActivity.kt`: app entry point, bottom navigation (`ControlPanelScreen`, `LiveRadarScreen`, `RadioDebugScreen`), and runtime location/LAN permission handling.
 - `app/src/main/java/com/example/skylight/model/SkylightModels.kt`: `SkylightConfig` data model, URL preset catalogs, airport and constellation catalogs, and wire-format enums matching `skylight-server`.
 - `app/src/main/java/com/example/skylight/model/RadioDebugModels.kt`: `RadioAircraft` and `RadioDebugSnapshot` telemetry models.
 - `app/src/main/java/com/example/skylight/data/PiControlClient.kt`: HTTP client for `/api/config`, `/api/config/reset`, `/api/status`, `/api/source`, `/api/aircraft`, `/api/geocode`, and `/api/airport`.

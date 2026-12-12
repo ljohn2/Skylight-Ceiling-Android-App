@@ -36,7 +36,6 @@ import java.util.Locale
 import kotlin.math.abs
 
 enum class AppScreen {
-    HOME,
     CONTROL_PANEL,
     LIVE_RADAR,
     RADIO_DEBUG
@@ -52,7 +51,7 @@ const val DEFAULT_SKYLIGHT_URL: String = PiControlClient.DEFAULT_PI_URL
 val DEFAULT_SAVED_URLS: List<String> = PiControlClient.PI_URL_PRESETS
 
 data class SkylightControlUiState(
-    val currentScreen: AppScreen = AppScreen.HOME,
+    val currentScreen: AppScreen = AppScreen.CONTROL_PANEL,
     val piUrl: String = DEFAULT_SKYLIGHT_URL,
     val savedUrls: List<String> = DEFAULT_SAVED_URLS,
     val piConnected: Boolean = false,
@@ -271,7 +270,7 @@ class SkylightViewModel(
                 delay(5000L)
                 if (!isAppInForeground) continue
                 val state = _uiState.value
-                if (state.currentScreen != AppScreen.CONTROL_PANEL && state.currentScreen != AppScreen.HOME) continue
+                if (state.currentScreen != AppScreen.CONTROL_PANEL) continue
                 val url = state.piUrl
                 if (state.isSyncing || PiControlClient.validatedAddress(url) == null) continue
                 if (!statusFetchMutex.tryLock()) continue
@@ -280,7 +279,7 @@ class SkylightViewModel(
                     if (_uiState.value.piUrl != url || _uiState.value.isSyncing) continue
                     if (remoteStatus != null) {
                         if (!_uiState.value.piConnected) {
-                            // Read the new server's config before enabling Home controls.
+                            // Read the new server's config before enabling projector controls.
                             syncWithPi()
                             continue
                         }
@@ -341,7 +340,7 @@ class SkylightViewModel(
                     toggleWebFeedAutoRefresh(true)
                 }
             }
-            AppScreen.HOME, AppScreen.CONTROL_PANEL -> Unit
+            AppScreen.CONTROL_PANEL -> Unit
         }
     }
 
@@ -869,7 +868,7 @@ class SkylightViewModel(
                     }
                 }
             }
-            AppScreen.HOME, AppScreen.CONTROL_PANEL -> Unit
+            AppScreen.CONTROL_PANEL -> Unit
         }
     }
 
@@ -879,7 +878,7 @@ class SkylightViewModel(
         stopDebugAutoRefresh(releaseRawJson = true)
         _uiState.update {
             it.copy(
-                currentScreen = AppScreen.HOME,
+                currentScreen = AppScreen.CONTROL_PANEL,
                 isRadarFullScreen = false,
                 aircraftTrails = emptyMap()
             )
