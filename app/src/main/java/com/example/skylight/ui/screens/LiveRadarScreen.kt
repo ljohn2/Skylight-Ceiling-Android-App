@@ -8,7 +8,6 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -29,30 +29,35 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -78,6 +83,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -99,6 +106,7 @@ import com.example.skylight.model.Runway
 import com.example.skylight.model.SkylightConfig
 import com.example.skylight.model.TrailPoint
 import com.example.skylight.ui.SkylightControlUiState
+import com.example.skylight.ui.components.SkylightScreenHeader
 import com.example.skylight.ui.theme.AltitudeGold
 import com.example.skylight.ui.theme.AltitudeSkyBlue
 import com.example.skylight.ui.theme.AltitudeTeal
@@ -115,6 +123,7 @@ import com.example.skylight.ui.theme.skylightFilterChipColors
 import com.example.skylight.ui.theme.skylightSliderColors
 import com.example.skylight.util.RadarProjection
 import com.example.skylight.util.SkyAstronomyEngine
+import com.example.skylight.util.SkyBodyKind
 import com.example.skylight.util.SkyPoint
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -225,14 +234,14 @@ private class RadarPaints(
     }
     val aircraftLabelPaint = Paint().apply {
         color = palette.text.toArgb()
-        textSize = 9.5f * density * aircraftTitleScale
+        textSize = 10.5f * density * aircraftTitleScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
         isFakeBoldText = true
     }
     val aircraftSubLabelPaint = Paint().apply {
         color = AltitudeSkyBlue.toArgb()
-        textSize = 7.8f * density * aircraftSubScale
+        textSize = 8.7f * density * aircraftSubScale
         isAntiAlias = true
         typeface = Typeface.MONOSPACE
     }
@@ -271,7 +280,7 @@ private class RadarPaints(
         isFakeBoldText = true
     }
     val pillBgPaint = Paint().apply {
-        color = ObsidianBlack.copy(alpha = 0.88f).toArgb()
+        color = ObsidianBlack.toArgb()
         isAntiAlias = true
         style = Paint.Style.FILL
     }
@@ -283,7 +292,7 @@ private class RadarPaints(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LiveRadarScreen(
     uiState: SkylightControlUiState,
@@ -516,241 +525,82 @@ fun LiveRadarScreen(
             verticalArrangement = Arrangement.spacedBy(if (isFullScreen) 6.dp else 10.dp)
         ) {
             if (!isFullScreen) {
-            // Header: Navigation, Title & Live Airframe/Sky Status Pill
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier
-                            .testTag("radar_back_button")
-                            .size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.nav_control_panel),
-                            tint = TelemetryCyan
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.title_live_radar),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = LuminousIce,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val airportLabel = if (cfg.airport.icao.isNotBlank()) " · ${cfg.airport.icao}" else ""
-                        Text(
-                            text = "${cfg.locationName}$airportLabel · $formattedZoom",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MutedSlate,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+            val airportLabel = if (cfg.airport.icao.isNotBlank()) " · ${cfg.airport.icao}" else ""
+            SkylightScreenHeader(
+                title = "Live preview",
+                subtitle = "${cfg.locationName}$airportLabel",
+                status = when {
+                    uiState.radarError != null -> "Offline"
+                    cfg.planetariumMode -> "Sky only"
+                    !uiState.radarPolling -> "Paused"
+                    else -> "${aircraftList.size} aircraft"
+                },
+                statusColor = when {
+                    uiState.radarError != null -> EmergencyCoral
+                    !uiState.radarPolling -> AltitudeGold
+                    else -> EmeraldStatus
+                },
+            )
 
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = DeepSpaceSurface,
-                    modifier = Modifier.border(
-                        1.dp,
-                        when {
-                            cfg.planetariumMode -> AltitudeGold
-                            uiState.radarError != null -> EmergencyCoral
-                            aircraftList.isNotEmpty() -> EmeraldStatus
-                            else -> GridLineBlue
-                        },
-                        RoundedCornerShape(20.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RadarQuickAction(
+                        label = "Display settings",
+                        onClick = { showDisplayTray = !showDisplayTray },
+                        active = showDisplayTray,
+                        modifier = Modifier.weight(1f).testTag("radar_display_tray_toggle"),
                     )
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        cfg.planetariumMode -> AltitudeGold
-                                        uiState.radarError != null -> EmergencyCoral
-                                        uiState.radarPolling -> EmeraldStatus
-                                        else -> AltitudeGold
-                                    }
-                                )
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = when {
-                                cfg.planetariumMode -> "Sky Only"
-                                uiState.radarError != null -> "Offline"
-                                else -> "${aircraftList.size} planes"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LuminousIce,
-                            maxLines = 1
-                        )
+                    RadarQuickAction(
+                        label = "Full screen",
+                        onClick = onToggleFullScreen,
+                        modifier = Modifier.weight(1f).testTag("radar_fullscreen_toggle_button"),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val mirrorLabel = when {
+                        mirrorX && mirrorY -> "Mirror: horizontal + vertical"
+                        mirrorX -> "Mirror: look-up"
+                        mirrorY -> "Mirror: vertical"
+                        else -> "Mirror: off"
                     }
+                    RadarQuickAction(
+                        label = mirrorLabel,
+                        onClick = onToggleMirror,
+                        modifier = Modifier.weight(1f).testTag("radar_mirror_toggle_button"),
+                    )
+                    RadarQuickAction(
+                        label = "Feed: ${uiState.status.source.label}",
+                        onClick = onToggleFeedSource,
+                        modifier = Modifier.weight(1f).testTag("radar_feed_source_button"),
+                    )
                 }
             }
 
-            // Quick Bar: Mirror, Feed Source, and Glyphs & Sky Controls Toggle
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    onClick = { showDisplayTray = !showDisplayTray },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (showDisplayTray) TelemetryCyan.copy(alpha = 0.2f) else ElevatedCockpitSurface.copy(alpha = 0.9f),
-                    modifier = Modifier
-                        .heightIn(min = 40.dp)
-                        .border(
-                            1.dp,
-                            if (showDisplayTray) TelemetryCyan else AltitudeGold.copy(alpha = 0.7f),
-                            RoundedCornerShape(10.dp)
-                        )
-                        .testTag("radar_display_tray_toggle")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Adjust glyphs and sky layers",
-                            tint = if (showDisplayTray) TelemetryCyan else AltitudeGold,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = "Glyphs ${cfg.glyphSizePx}px · Sky",
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (showDisplayTray) TelemetryCyan else LuminousIce,
-                            maxLines = 1
-                        )
-                    }
-                }
-
-                Surface(
-                    onClick = onToggleMirror,
-                    shape = RoundedCornerShape(10.dp),
-                    color = ElevatedCockpitSurface.copy(alpha = 0.9f),
-                    modifier = Modifier
-                        .heightIn(min = 40.dp)
-                        .border(
-                            1.dp,
-                            if (mirrorX || mirrorY) TelemetryCyan.copy(alpha = 0.65f) else GridLineBlue,
-                            RoundedCornerShape(10.dp)
-                        )
-                        .testTag("radar_mirror_toggle_button")
-                ) {
-                    val mirrorDesc = buildString {
-                        append("Mirror: ")
-                        if (mirrorX) append("Look-Up") else append("Off")
-                        if (mirrorY) append(" + V")
-                    }
-                    Box(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = mirrorDesc,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Medium,
-                            color = if (mirrorX || mirrorY) TelemetryCyan else MutedSlate,
-                            maxLines = 1
-                        )
-                    }
-                }
-
-                Surface(
-                    onClick = onToggleFeedSource,
-                    shape = RoundedCornerShape(10.dp),
-                    color = ElevatedCockpitSurface.copy(alpha = 0.9f),
-                    modifier = Modifier
-                        .heightIn(min = 40.dp)
-                        .border(1.dp, TelemetryCyan.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
-                        .testTag("radar_feed_source_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "Feed: ${uiState.status.source.label}",
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Medium,
-                            color = LuminousIce,
-                            maxLines = 1
-                        )
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Switch Feed Source",
-                            tint = TelemetryCyan,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-
-                Surface(
-                    onClick = onToggleFullScreen,
-                    shape = RoundedCornerShape(10.dp),
-                    color = ElevatedCockpitSurface.copy(alpha = 0.9f),
-                    modifier = Modifier
-                        .heightIn(min = 40.dp)
-                        .border(1.dp, AltitudeGold.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
-                        .testTag("radar_fullscreen_toggle_button")
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Full Screen",
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Medium,
-                            color = AltitudeGold,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            // Expandable Quick Controls Tray: Adjustable Glyph Size + Stars / Planets / Satellites Toggles
-            AnimatedVisibility(visible = showDisplayTray) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = DeepSpaceSurface),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, TelemetryCyan.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                        .testTag("radar_display_tray")
+            if (showDisplayTray) {
+                ModalBottomSheet(
+                    onDismissRequest = { showDisplayTray = false },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                    containerColor = DeepSpaceSurface,
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)
+                            .testTag("radar_display_tray"),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Display settings",
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { showDisplayTray = false }) { Text("Done") }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -758,12 +608,12 @@ fun LiveRadarScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Aircraft Glyph Size",
+                                    text = "Aircraft icon size",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = LuminousIce
                                 )
                                 Text(
-                                    text = "Scales aircraft icons on Live Preview and Pi",
+                                    text = "Applies to the preview and projector",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedSlate
                                 )
@@ -792,7 +642,7 @@ fun LiveRadarScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             listOf("Small" to 16, "Medium" to 24, "Large" to 32).forEach { (label, px) ->
-                                val active = kotlin.math.abs(cfg.glyphSizePx - px) <= 2
+                                val active = cfg.glyphSizePx == px
                                 FilterChip(
                                     selected = active,
                                     onClick = { onUpdateConfig { it.copy(glyphSizePx = px) } },
@@ -881,6 +731,7 @@ fun LiveRadarScreen(
                             )
                         }
 
+                        Text("Sky and overlays", style = MaterialTheme.typography.titleMedium)
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -890,12 +741,7 @@ fun LiveRadarScreen(
                                 selected = cfg.showStars,
                                 onClick = { onUpdateConfig { it.copy(showStars = !it.showStars) } },
                                 label = { Text("Stars (${skySnapshot.stars.size})", maxLines = 1) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = AltitudeSkyBlue,
-                                    selectedLabelColor = ObsidianBlack,
-                                    containerColor = ElevatedCockpitSurface,
-                                    labelColor = LuminousIce
-                                ),
+                                colors = skylightFilterChipColors(),
                                 modifier = Modifier
                                     .heightIn(min = 40.dp)
                                     .testTag("radar_toggle_stars")
@@ -904,12 +750,7 @@ fun LiveRadarScreen(
                                 selected = cfg.showPlanets,
                                 onClick = { onUpdateConfig { it.copy(showPlanets = !it.showPlanets) } },
                                 label = { Text("Planets (${skySnapshot.planets.size})", maxLines = 1) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = AltitudeGold,
-                                    selectedLabelColor = ObsidianBlack,
-                                    containerColor = ElevatedCockpitSurface,
-                                    labelColor = LuminousIce
-                                ),
+                                colors = skylightFilterChipColors(),
                                 modifier = Modifier
                                     .heightIn(min = 40.dp)
                                     .testTag("radar_toggle_planets")
@@ -918,12 +759,7 @@ fun LiveRadarScreen(
                                 selected = cfg.showSatellites,
                                 onClick = { onUpdateConfig { it.copy(showSatellites = !it.showSatellites) } },
                                 label = { Text("Satellites (${visibleSatellites.size})", maxLines = 1) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = EmeraldStatus,
-                                    selectedLabelColor = ObsidianBlack,
-                                    containerColor = ElevatedCockpitSurface,
-                                    labelColor = LuminousIce
-                                ),
+                                colors = skylightFilterChipColors(),
                                 modifier = Modifier
                                     .heightIn(min = 40.dp)
                                     .testTag("radar_toggle_satellites")
@@ -932,12 +768,7 @@ fun LiveRadarScreen(
                                 selected = cfg.showAirport,
                                 onClick = { onUpdateConfig { it.copy(showAirport = !it.showAirport) } },
                                 label = { Text("Runways", maxLines = 1) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = TelemetryCyan,
-                                    selectedLabelColor = ObsidianBlack,
-                                    containerColor = ElevatedCockpitSurface,
-                                    labelColor = LuminousIce
-                                ),
+                                colors = skylightFilterChipColors(),
                                 modifier = Modifier
                                     .heightIn(min = 40.dp)
                                     .testTag("radar_toggle_runways")
@@ -1027,20 +858,17 @@ fun LiveRadarScreen(
             // Radar & Sky Dome Canvas Container
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = if (isFullScreen) resolvedPalette.bg else DeepSpaceSurface
+                    containerColor = if (isFullScreen) resolvedPalette.bg else ObsidianBlack
                 ),
                 shape = RoundedCornerShape(if (isFullScreen) 0.dp else 16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .then(
-                        if (isFullScreen) Modifier else Modifier.border(1.dp, GridLineBlue, RoundedCornerShape(16.dp))
-                    )
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(if (isFullScreen) 2.dp else 10.dp),
+                        .padding(2.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(
@@ -1106,7 +934,9 @@ fun LiveRadarScreen(
                             .testTag("radar_canvas")
                     ) {
                         val canvasCenter = Offset(size.width / 2f, size.height / 2f)
-                        val radarRadius = min(size.width, size.height) / 2f - 10.dp.toPx()
+                        val radarRadius = (min(size.width, size.height) / 2f - 5.dp.toPx()).coerceAtLeast(0f)
+                        val placedRects = targetHolder.placedLabelRects
+                        placedRects.clear()
 
                         // 1. Deep-sky radial backdrop & Radar Grid (respecting custom Palette)
                         drawCircle(
@@ -1129,12 +959,42 @@ fun LiveRadarScreen(
                             mirrorY = mirrorY,
                             gridColor = resolvedPalette.grid,
                             rangeRingLineWidth = rangeRingWeightScale,
-                            paints = radarPaints
+                            paints = radarPaints,
+                            cardinalBounds = placedRects,
                         )
 
                         // 2. Sky Layer: Constellations, Stars, Sun, Moon, Planets, and Live Satellites
                         val projectedSky = targetHolder.skyTargets
                         projectedSky.clear()
+
+                        fun projectSkyMarker(body: SkyPoint): Offset {
+                            val pos = SkyAstronomyEngine.projectSkyToCanvas(
+                                azimuthDeg = body.azimuthDeg,
+                                altitudeDeg = body.altitudeDeg,
+                                center = canvasCenter,
+                                radiusPx = radarRadius,
+                                rotationDeg = rotationDeg,
+                                mirrorX = mirrorX,
+                                mirrorY = mirrorY,
+                            )
+                            val direction = pos - canvasCenter
+                            val distance = direction.getDistance()
+                            val limit = (radarRadius - 14.dp.toPx()).coerceAtLeast(0f)
+                            if (distance == 0f) return pos
+                            val edgeDistance = distance.coerceAtMost(limit)
+                            val nearEdge = canvasCenter + direction * (edgeDistance / distance)
+                            val clearance = 12.dp.toPx()
+                            val overlapsCompass = placedRects.any { rect ->
+                                rect.left - clearance < nearEdge.x && rect.right + clearance > nearEdge.x &&
+                                    rect.top - clearance < nearEdge.y && rect.bottom + clearance > nearEdge.y
+                            }
+                            return if (overlapsCompass) {
+                                val inside = (edgeDistance - 24.dp.toPx()).coerceAtLeast(0f)
+                                canvasCenter + direction * (inside / distance)
+                            } else {
+                                nearEdge
+                            }
+                        }
 
                         if (cfg.showStars) {
                             drawConstellationsAndStars(
@@ -1154,61 +1014,31 @@ fun LiveRadarScreen(
                         }
 
                         skySnapshot.sun?.let { sun ->
-                            val pos = SkyAstronomyEngine.projectSkyToCanvas(
-                                azimuthDeg = sun.azimuthDeg,
-                                altitudeDeg = sun.altitudeDeg,
-                                center = canvasCenter,
-                                radiusPx = radarRadius,
-                                rotationDeg = rotationDeg,
-                                mirrorX = mirrorX,
-                                mirrorY = mirrorY
-                            )
-                            drawSunGlyph(pos, 1f, canvasCenter, radarRadius, radarPaints)
+                            val pos = projectSkyMarker(sun)
+                            drawSunGlyph(pos, 1f)
                             projectedSky.add(ProjectedSkyTarget(sun, pos))
                         }
 
                         skySnapshot.moon?.let { moon ->
-                            val pos = SkyAstronomyEngine.projectSkyToCanvas(
-                                azimuthDeg = moon.azimuthDeg,
-                                altitudeDeg = moon.altitudeDeg,
-                                center = canvasCenter,
-                                radiusPx = radarRadius,
-                                rotationDeg = rotationDeg,
-                                mirrorX = mirrorX,
-                                mirrorY = mirrorY
-                            )
+                            val pos = projectSkyMarker(moon)
                             drawMoonGlyph(
                                 pos = pos,
                                 glyphScale = 1f,
                                 illuminationFraction = skySnapshot.moonIlluminationFraction,
                                 waxing = skySnapshot.moonWaxing,
                                 bgColor = resolvedPalette.bg,
-                                canvasCenter = canvasCenter,
-                                radarRadius = radarRadius,
-                                paints = radarPaints
                             )
                             projectedSky.add(ProjectedSkyTarget(moon, pos))
                         }
 
                         if (cfg.showPlanets) {
                             for (planet in skySnapshot.planets) {
-                                val pos = SkyAstronomyEngine.projectSkyToCanvas(
-                                    azimuthDeg = planet.azimuthDeg,
-                                    altitudeDeg = planet.altitudeDeg,
-                                    center = canvasCenter,
-                                    radiusPx = radarRadius,
-                                    rotationDeg = rotationDeg,
-                                    mirrorX = mirrorX,
-                                    mirrorY = mirrorY
-                                )
+                                val pos = projectSkyMarker(planet)
                                 drawPlanetGlyph(
                                     planet = planet,
                                     pos = pos,
                                     planetSizeScale = planetSizeScale,
                                     isSelected = selectedSkyBody?.id == planet.id,
-                                    canvasCenter = canvasCenter,
-                                    radarRadius = radarRadius,
-                                    paints = radarPaints
                                 )
                                 projectedSky.add(ProjectedSkyTarget(planet, pos))
                             }
@@ -1216,24 +1046,13 @@ fun LiveRadarScreen(
 
                         if (cfg.showSatellites) {
                             for (sat in visibleSatellites) {
-                                val pos = SkyAstronomyEngine.projectSkyToCanvas(
-                                    azimuthDeg = sat.azimuthDeg,
-                                    altitudeDeg = sat.altitudeDeg,
-                                    center = canvasCenter,
-                                    radiusPx = radarRadius,
-                                    rotationDeg = rotationDeg,
-                                    mirrorX = mirrorX,
-                                    mirrorY = mirrorY
-                                )
+                                val pos = projectSkyMarker(sat)
                                 drawSatelliteGlyph(
                                     sat = sat,
                                     pos = pos,
                                     glyphScale = 1f,
-                                    showLabel = sat.name == "ISS" || cfg.satelliteLabels || selectedSkyBody?.id == sat.id,
                                     isSelected = selectedSkyBody?.id == sat.id,
-                                    canvasCenter = canvasCenter,
-                                    radarRadius = radarRadius,
-                                    paints = radarPaints
+                                    paints = radarPaints,
                                 )
                                 projectedSky.add(ProjectedSkyTarget(sat, pos))
                             }
@@ -1387,8 +1206,23 @@ fun LiveRadarScreen(
                         }
 
                         // 5b. Draw Aircraft Labels in a second pass with edge clamping & collision avoidance
-                        val placedRects = targetHolder.placedLabelRects
-                        placedRects.clear()
+                        val aircraftMarkerRadius = (7.dp.toPx() * glyphScale)
+                            .coerceIn(5.dp.toPx(), 16.dp.toPx())
+                        for (target in projected) {
+                            val pos = target.canvasOffset
+                            placedRects.add(RectF(
+                                pos.x - aircraftMarkerRadius, pos.y - aircraftMarkerRadius,
+                                pos.x + aircraftMarkerRadius, pos.y + aircraftMarkerRadius,
+                            ))
+                        }
+                        val skyMarkerRadius = 8.dp.toPx()
+                        for (target in projectedSky) {
+                            val pos = target.canvasOffset
+                            placedRects.add(RectF(
+                                pos.x - skyMarkerRadius, pos.y - skyMarkerRadius,
+                                pos.x + skyMarkerRadius, pos.y + skyMarkerRadius,
+                            ))
+                        }
                         val labelOrder = projected.sortedWith(
                             compareByDescending<ProjectedTarget> { it.aircraft.hex == uiState.selectedAircraftHex }
                                 .thenBy { it.distanceNm }
@@ -1419,6 +1253,16 @@ fun LiveRadarScreen(
                                 paints = radarPaints
                             )
                         }
+
+                        drawSkyLabels(
+                            targets = projectedSky,
+                            selectedId = selectedSkyBody?.id,
+                            showSatelliteLabels = cfg.satelliteLabels,
+                            center = canvasCenter,
+                            radius = radarRadius,
+                            occupied = placedRects,
+                            paints = radarPaints,
+                        )
 
                         // 6. Center Home Location Marker
                         drawCircle(
@@ -1515,25 +1359,12 @@ fun LiveRadarScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        IconButton(
+                        TextButton(
                             onClick = { onTogglePolling(null) },
-                            modifier = Modifier
-                                .testTag("radar_play_pause_button")
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(ElevatedCockpitSurface)
-                                .border(
-                                    1.dp,
-                                    if (uiState.radarPolling) EmeraldStatus.copy(alpha = 0.7f) else GridLineBlue,
-                                    CircleShape
-                                )
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("radar_play_pause_button"),
                         ) {
-                            Icon(
-                                imageVector = if (uiState.radarPolling) Icons.Default.Refresh else Icons.Default.PlayArrow,
-                                contentDescription = "Toggle Streaming",
-                                tint = if (uiState.radarPolling) EmeraldStatus else MutedSlate,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Text(if (uiState.radarPolling) "Pause" else "Resume")
                         }
 
                         Column {
@@ -1568,6 +1399,23 @@ fun LiveRadarScreen(
                                 .padding(horizontal = 4.dp, vertical = 4.dp)
                         ) {
                             IconButton(
+                                onClick = onZoomOut,
+                                modifier = Modifier
+                                    .testTag("radar_zoom_out_button")
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(DeepSpaceSurface)
+                            ) {
+                                Text(
+                                    text = "−",
+                                    modifier = Modifier.semantics { contentDescription = "Zoom out" },
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LuminousIce
+                                )
+                            }
+
+                            IconButton(
                                 onClick = onZoomIn,
                                 modifier = Modifier
                                     .testTag("radar_zoom_in_button")
@@ -1582,22 +1430,6 @@ fun LiveRadarScreen(
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
-
-                            IconButton(
-                                onClick = onZoomOut,
-                                modifier = Modifier
-                                    .testTag("radar_zoom_out_button")
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(DeepSpaceSurface)
-                            ) {
-                                Text(
-                                    text = "−",
-                                    fontSize = 26.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = LuminousIce
-                                )
-                            }
                         }
 
                         IconButton(
@@ -1607,12 +1439,12 @@ fun LiveRadarScreen(
                                 .size(48.dp)
                                 .clip(CircleShape)
                                 .background(ElevatedCockpitSurface)
-                                .border(1.dp, AltitudeGold.copy(alpha = 0.85f), CircleShape)
+                                .border(1.dp, GridLineBlue, CircleShape)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.LocationOn,
                                 contentDescription = stringResource(R.string.btn_center_radar),
-                                tint = AltitudeGold,
+                                tint = TelemetryCyan,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -1892,6 +1724,27 @@ fun LiveRadarScreen(
     }
 }
 
+@Composable
+private fun RadarQuickAction(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (active) TelemetryCyan.copy(alpha = 0.13f) else DeepSpaceSurface,
+            contentColor = if (active) TelemetryCyan else LuminousIce,
+        ),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+        modifier = modifier.heightIn(min = 48.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+    }
+}
+
 private fun formatRouteLabel(ac: RadioAircraft, locationDisplay: LocationDisplay): String? {
     val origin = when (locationDisplay) {
         LocationDisplay.NAME -> ac.originName?.takeIf { it.isNotBlank() } ?: ac.originCode
@@ -1966,8 +1819,9 @@ private fun DrawScope.drawLabelPill(
     selected: Boolean = false,
     paints: RadarPaints,
     subText: String? = null,
-    subPaint: Paint? = null
-) {
+    subPaint: Paint? = null,
+    canPlace: ((RectF) -> Boolean)? = null,
+): Boolean {
     val padX = 4.5.dp.toPx()
     val padY = 2.5.dp.toPx()
     val primaryWidth = paint.measureText(text)
@@ -1991,6 +1845,7 @@ private fun DrawScope.drawLabelPill(
     val top = baselineY + fm.ascent - padY
     val rect = paints.pillRect
     rect.set(left, top, left + boxWidth, top + lineHeight + subHeight + padY * 2f)
+    if (canPlace != null && !canPlace(rect)) return false
     val corner = 4.dp.toPx()
 
     drawContext.canvas.nativeCanvas.drawRoundRect(rect, corner, corner, paints.pillBgPaint)
@@ -2002,6 +1857,54 @@ private fun DrawScope.drawLabelPill(
     if (subText != null && subPaint != null) {
         subPaint.textAlign = paint.textAlign
         drawContext.canvas.nativeCanvas.drawText(subText, x, baselineY + subHeight, subPaint)
+    }
+    return true
+}
+
+private fun DrawScope.drawSkyLabels(
+    targets: List<ProjectedSkyTarget>,
+    selectedId: String?,
+    showSatelliteLabels: Boolean,
+    center: Offset,
+    radius: Float,
+    occupied: MutableList<RectF>,
+    paints: RadarPaints,
+) {
+    for (target in targets) {
+        val body = target.body
+        val selected = body.id == selectedId
+        val paint = if (body.kind == SkyBodyKind.SATELLITE) {
+            if (body.name == "ISS") paints.issLabelPaint
+            else if (selected || showSatelliteLabels) paints.satelliteLabelPaint
+            else continue
+        } else {
+            paints.planetLabelPaint
+        }
+        val pos = target.canvasOffset
+        val preferLeft = pos.x > center.x
+        for (left in listOf(preferLeft, !preferLeft)) {
+            paint.textAlign = if (left) Paint.Align.RIGHT else Paint.Align.LEFT
+            val off = if (left) -13.dp.toPx() else 13.dp.toPx()
+            val placed = drawLabelPill(
+                text = body.name,
+                x = pos.x + off,
+                baselineY = pos.y + 3.5.dp.toPx(),
+                paint = paint,
+                selected = selected,
+                paints = paints,
+                canPlace = { rect ->
+                    val dx = max(abs(rect.left - center.x), abs(rect.right - center.x))
+                    val dy = max(abs(rect.top - center.y), abs(rect.bottom - center.y))
+                    if (dx * dx + dy * dy > radius * radius || occupied.any { RectF.intersects(it, rect) }) {
+                        false
+                    } else {
+                        occupied.add(RectF(rect))
+                        true
+                    }
+                },
+            )
+            if (placed) break
+        }
     }
 }
 
@@ -2101,10 +2004,7 @@ private fun DrawScope.drawConstellationsAndStars(
 
 private fun DrawScope.drawSunGlyph(
     pos: Offset,
-    glyphScale: Float,
-    canvasCenter: Offset,
-    radarRadius: Float,
-    paints: RadarPaints
+    glyphScale: Float
 ) {
     val scale = (0.85f + 0.25f * glyphScale).coerceIn(0.8f, 1.4f)
     val radius = 5.5.dp.toPx() * scale
@@ -2118,16 +2018,6 @@ private fun DrawScope.drawSunGlyph(
         radius = radius,
         center = pos
     )
-    val placeLeft = pos.x > canvasCenter.x + radarRadius * 0.42f
-    paints.planetLabelPaint.textAlign = if (placeLeft) Paint.Align.RIGHT else Paint.Align.LEFT
-    val labelX = if (placeLeft) pos.x - radius - 5.dp.toPx() else pos.x + radius + 5.dp.toPx()
-    drawLabelPill(
-        text = "Sun",
-        x = labelX,
-        baselineY = pos.y + 3.5.dp.toPx(),
-        paint = paints.planetLabelPaint,
-        paints = paints
-    )
 }
 
 private fun DrawScope.drawMoonGlyph(
@@ -2135,10 +2025,7 @@ private fun DrawScope.drawMoonGlyph(
     glyphScale: Float,
     illuminationFraction: Float,
     waxing: Boolean,
-    bgColor: Color,
-    canvasCenter: Offset,
-    radarRadius: Float,
-    paints: RadarPaints
+    bgColor: Color
 ) {
     val scale = (0.85f + 0.25f * glyphScale).coerceIn(0.8f, 1.4f)
     val radius = 6.2.dp.toPx() * scale
@@ -2189,27 +2076,13 @@ private fun DrawScope.drawMoonGlyph(
             )
         }
     }
-
-    val placeLeft = pos.x > canvasCenter.x + radarRadius * 0.42f
-    paints.planetLabelPaint.textAlign = if (placeLeft) Paint.Align.RIGHT else Paint.Align.LEFT
-    val labelX = if (placeLeft) pos.x - radius - 5.dp.toPx() else pos.x + radius + 5.dp.toPx()
-    drawLabelPill(
-        text = "Moon",
-        x = labelX,
-        baselineY = pos.y + 3.5.dp.toPx(),
-        paint = paints.planetLabelPaint,
-        paints = paints
-    )
 }
 
 private fun DrawScope.drawPlanetGlyph(
     planet: SkyPoint,
     pos: Offset,
     planetSizeScale: Float,
-    isSelected: Boolean,
-    canvasCenter: Offset,
-    radarRadius: Float,
-    paints: RadarPaints
+    isSelected: Boolean
 ) {
     val radius = 3.4.dp.toPx() * planetSizeScale.coerceIn(0.45f, 1.75f)
 
@@ -2249,29 +2122,14 @@ private fun DrawScope.drawPlanetGlyph(
             strokeWidth = 1.4.dp.toPx()
         )
     }
-
-    val placeLeft = pos.x > canvasCenter.x + radarRadius * 0.35f
-    paints.planetLabelPaint.textAlign = if (placeLeft) Paint.Align.RIGHT else Paint.Align.LEFT
-    val labelX = if (placeLeft) pos.x - radius - 5.dp.toPx() else pos.x + radius + 5.dp.toPx()
-    drawLabelPill(
-        text = planet.name,
-        x = labelX,
-        baselineY = pos.y + 3.5.dp.toPx(),
-        paint = paints.planetLabelPaint,
-        selected = isSelected,
-        paints = paints
-    )
 }
 
 private fun DrawScope.drawSatelliteGlyph(
     sat: SkyPoint,
     pos: Offset,
     glyphScale: Float,
-    showLabel: Boolean,
     isSelected: Boolean,
-    canvasCenter: Offset,
-    radarRadius: Float,
-    paints: RadarPaints
+    paints: RadarPaints,
 ) {
     val isIss = sat.name == "ISS"
     val scale = (0.85f + 0.25f * glyphScale).coerceIn(0.8f, 1.45f) * if (isIss) 1.25f else 1.0f
@@ -2311,21 +2169,6 @@ private fun DrawScope.drawSatelliteGlyph(
     }
     drawPath(path = diamond, color = ObsidianBlack, style = Stroke(width = 2.dp.toPx()))
     drawPath(path = diamond, color = sat.color)
-
-    if (showLabel) {
-        val paint = if (isIss) paints.issLabelPaint else paints.satelliteLabelPaint
-        val placeLeft = pos.x > canvasCenter.x + radarRadius * 0.35f
-        paint.textAlign = if (placeLeft) Paint.Align.RIGHT else Paint.Align.LEFT
-        val labelX = if (placeLeft) pos.x - wingSpan - 4.dp.toPx() else pos.x + wingSpan + 4.dp.toPx()
-        drawLabelPill(
-            text = sat.name,
-            x = labelX,
-            baselineY = pos.y + 3.5.dp.toPx(),
-            paint = paint,
-            selected = isSelected,
-            paints = paints
-        )
-    }
 }
 
 private fun DrawScope.drawRadarGrid(
@@ -2342,7 +2185,8 @@ private fun DrawScope.drawRadarGrid(
     mirrorY: Boolean,
     gridColor: Color,
     rangeRingLineWidth: Float = 1f,
-    paints: RadarPaints
+    paints: RadarPaints,
+    cardinalBounds: MutableList<RectF>,
 ) {
     if (rangeRingLineWidth > 0f) {
         drawCircle(
@@ -2432,7 +2276,15 @@ private fun DrawScope.drawRadarGrid(
                 mirrorX = mirrorX,
                 mirrorY = mirrorY
             )
-            drawContext.canvas.nativeCanvas.drawText(label, pos.x, pos.y + verticalOffset, paints.cardinalPaint)
+            val baseline = pos.y + verticalOffset
+            val paint = paints.cardinalPaint
+            val halfWidth = paint.measureText(label) / 2f + 3.dp.toPx()
+            val metrics = paint.fontMetrics
+            cardinalBounds.add(RectF(
+                pos.x - halfWidth, baseline + metrics.ascent,
+                pos.x + halfWidth, baseline + metrics.descent,
+            ))
+            drawContext.canvas.nativeCanvas.drawText(label, pos.x, baseline, paint)
         }
     }
 }
@@ -2828,14 +2680,28 @@ private fun DrawScope.drawAircraftLabelSmart(
         else -> mirrorX
     }
 
-    val safeR = (radarRadius - 6.dp.toPx()).coerceAtLeast(boxWidth * 0.5f)
-    val minY = canvasCenter.y - safeR
-    val maxY = (canvasCenter.y + safeR - boxHeight).coerceAtLeast(minY)
+    fun drawWithoutDetails() {
+        if (primaryLabel != null && subLabel != null) {
+            drawAircraftLabelSmart(
+                target, isSelected, primaryLabel, null, glyphScale, labelRotationDeg,
+                mirrorX, canvasCenter, radarRadius, placedRects, paints,
+            )
+        }
+    }
+
+    val safeR = (radarRadius - 6.dp.toPx()).coerceAtLeast(0f)
+    val halfWidth = boxWidth * 0.5f
+    val verticalReach = sqrt((safeR * safeR - halfWidth * halfWidth).coerceAtLeast(0f))
+    if (verticalReach * 2f < boxHeight) {
+        drawWithoutDetails()
+        return
+    }
+    val minY = canvasCenter.y - verticalReach
+    val maxY = canvasCenter.y + verticalReach - boxHeight
 
     fun clampRectToCircle(rawLeft: Float, rawTop: Float): RectF {
         val clampedTop = rawTop.coerceIn(minY, maxY)
-        val midY = clampedTop + boxHeight * 0.5f
-        val dy = abs(midY - canvasCenter.y)
+        val dy = max(abs(clampedTop - canvasCenter.y), abs(clampedTop + boxHeight - canvasCenter.y))
         val chordHalf = sqrt((safeR * safeR - dy * dy).coerceAtLeast(0f))
         val minLeft = canvasCenter.x - chordHalf
         val maxLeft = (canvasCenter.x + chordHalf - boxWidth).coerceAtLeast(minLeft)
@@ -2871,6 +2737,11 @@ private fun DrawScope.drawAircraftLabelSmart(
         }
     }
 
+    if (bestOverlap > 0f && !isSelected) {
+        drawWithoutDetails()
+        return
+    }
+
     val margin = 2.dp.toPx()
     placedRects.add(
         RectF(
@@ -2884,6 +2755,20 @@ private fun DrawScope.drawAircraftLabelSmart(
     labelPaint.textAlign = Paint.Align.LEFT
     val drawX = bestRect.left + padX
     val baselineY = bestRect.top + padY - fm.ascent
+    val leaderEnd = Offset(
+        center.x.coerceIn(bestRect.left, bestRect.right),
+        center.y.coerceIn(bestRect.top, bestRect.bottom),
+    )
+    val leader = leaderEnd - center
+    val clearance = (8.dp.toPx() * glyphScale).coerceIn(7.dp.toPx(), 18.dp.toPx())
+    if (leader.getDistance() > clearance + 3.dp.toPx() && abs(labelRotationDeg) <= 0.5f) {
+        drawLine(
+            color = Color(labelPaint.color).copy(alpha = 0.45f),
+            start = center + leader * (clearance / leader.getDistance()),
+            end = leaderEnd,
+            strokeWidth = 0.8.dp.toPx(),
+        )
+    }
 
     val nativeCanvas = drawContext.canvas.nativeCanvas
     if (abs(labelRotationDeg) > 0.5f) {

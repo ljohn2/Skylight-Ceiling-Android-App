@@ -104,11 +104,11 @@ val SkylightTypography = Typography(
         lineHeight = 18.sp
     ),
     labelLarge = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 12.sp,
         lineHeight = 17.sp,
-        letterSpacing = 0.35.sp
+        letterSpacing = 0.12.sp
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -118,11 +118,11 @@ val SkylightTypography = Typography(
         letterSpacing = 0.2.sp
     ),
     labelSmall = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 15.sp,
-        letterSpacing = 0.45.sp
+        letterSpacing = 0.2.sp
     )
 )
 

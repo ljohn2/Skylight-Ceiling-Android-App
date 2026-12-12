@@ -35,8 +35,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +44,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -55,6 +55,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -71,18 +73,21 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -113,6 +118,7 @@ import com.example.skylight.model.ThemeMode
 import com.example.skylight.model.UrlPreset
 import com.example.skylight.ui.SkylightControlUiState
 import com.example.skylight.ui.components.PaletteEditorSection
+import com.example.skylight.ui.components.SkylightScreenHeader
 import com.example.skylight.ui.components.UrlPickerTextField
 import com.example.skylight.ui.components.UrlPresetChipsRow
 import com.example.skylight.ui.theme.AltitudeGold
@@ -178,8 +184,21 @@ fun ControlPanelScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    val activeSectionIndex by remember {
-        derivedStateOf { listState.firstVisibleItemIndex.coerceIn(0, CONTROL_SECTIONS.lastIndex) }
+    val hasOverview = uiState.piConnected
+    val sections = if (hasOverview) listOf("Overview") + CONTROL_SECTIONS else CONTROL_SECTIONS
+    val activeSectionIndex = listState.firstVisibleItemIndex.coerceIn(sections.indices)
+    var sectionPickerOpen by remember { mutableStateOf(false) }
+    var connectionExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var locationExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var sourceExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var showInitialOverview by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(hasOverview) {
+        if (hasOverview && showInitialOverview) {
+            showInitialOverview = false
+            if (listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) {
+                listState.scrollToItem(0)
+            }
+        }
     }
 
     var locationInput by remember { mutableStateOf("") }
@@ -306,97 +325,49 @@ fun ControlPanelScreen(
                     .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.title_control),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = LuminousIce,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = stringResource(R.string.subtitle_control),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MutedSlate,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = DeepSpaceSurface,
-                        modifier = Modifier.border(
-                            1.dp,
-                            if (uiState.piConnected) EmeraldStatus else GridLineBlue,
-                            RoundedCornerShape(20.dp)
-                        )
+                SkylightScreenHeader(
+                    title = "Projector",
+                    subtitle = if (uiState.piConnected) {
+                        "Connected · ${uiState.status.source.label}"
+                    } else {
+                        "Connect to your Skylight Pi"
+                    },
+                    status = if (uiState.piConnected) "${uiState.status.count} aircraft" else "Offline",
+                    statusColor = if (uiState.piConnected) EmeraldStatus else MutedSlate,
+                )
+                Box(modifier = Modifier.fillMaxWidth().testTag("control_section_jump_bar")) {
+                    OutlinedButton(
+                        onClick = { sectionPickerOpen = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(if (uiState.piConnected) EmeraldStatus else AltitudeGold)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (uiState.piConnected) {
-                                    "${uiState.status.count} planes"
-                                } else {
-                                    "Not Connected"
+                        Text("Go to section", color = MutedSlate, modifier = Modifier.weight(1f))
+                        Text(sections[activeSectionIndex], color = LuminousIce, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null)
+                    }
+                    DropdownMenu(
+                        expanded = sectionPickerOpen,
+                        onDismissRequest = { sectionPickerOpen = false },
+                    ) {
+                        sections.forEachIndexed { index, section ->
+                            DropdownMenuItem(
+                                text = { Text(section, color = if (index == activeSectionIndex) TelemetryCyan else LuminousIce) },
+                                onClick = {
+                                    sectionPickerOpen = false
+                                    when (section) {
+                                        "Connection" -> connectionExpanded = true
+                                        "Location" -> locationExpanded = true
+                                        "Data Source" -> sourceExpanded = true
+                                    }
+                                    coroutineScope.launch { listState.animateScrollToItem(index) }
                                 },
-                                style = MaterialTheme.typography.labelLarge,
-                                color = LuminousIce,
-                                maxLines = 1
+                                modifier = Modifier.testTag(
+                                    if (section == "Overview") "jump_section_overview"
+                                    else "jump_section_${CONTROL_SECTIONS.indexOf(section)}",
+                                ),
                             )
                         }
-                    }
-                }
-
-                // Quick-jump section bar for effortless reachability across all 9 control cards
-                LazyRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("control_section_jump_bar"),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    itemsIndexed(CONTROL_SECTIONS) { index, title ->
-                        val isActive = activeSectionIndex == index
-                        FilterChip(
-                            selected = isActive,
-                            onClick = {
-                                coroutineScope.launch {
-                                    listState.animateScrollToItem(index)
-                                }
-                            },
-                            label = {
-                                Text(
-                                    text = title,
-                                    maxLines = 1,
-                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = TelemetryCyan,
-                                selectedLabelColor = ObsidianBlack,
-                                containerColor = DeepSpaceSurface,
-                                labelColor = MutedSlate
-                            ),
-                            modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .testTag("jump_section_$index")
-                        )
                     }
                 }
             }
@@ -412,11 +383,35 @@ fun ControlPanelScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (hasOverview) {
+                    item(key = "projector_overview") {
+                        ControlSectionCard(
+                            title = cfg.locationName.ifBlank { "Projection" },
+                            subtitle = "${cfg.projectionMode.label} · ${cfg.theme.label} theme",
+                        ) {
+                            LabeledSlider(
+                                label = "Projection brightness",
+                                valueText = "${(cfg.brightness * 100).roundToInt()}%",
+                                value = cfg.brightness,
+                                onValueChange = { value -> onUpdateConfig { it.copy(brightness = value) } },
+                                valueRange = 0.1f..1f,
+                                tag = "overview_brightness_slider",
+                            )
+                        }
+                    }
+                }
+
                 // 0. Raspberry Pi Server URL & Connection Card
                 item(key = "section_pi_url") {
                     ControlSectionCard(
-                        title = "RASPBERRY PI CONNECTION",
-                        subtitle = "Connect to your Skylight projector over Wi-Fi."
+                        title = "Connection",
+                        subtitle = if (uiState.piConnected) {
+                            PiControlClient.extractHost(uiState.piUrl)
+                        } else {
+                            "Find your Pi or enter its address"
+                        },
+                        expanded = connectionExpanded ?: !uiState.piConnected,
+                        onExpandedChange = { connectionExpanded = it },
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -733,8 +728,10 @@ fun ControlPanelScreen(
                 // 1. Location & Runways Section
                 item(key = "section_location") {
                     ControlSectionCard(
-                        title = "LOCATION & RUNWAYS",
-                        subtitle = "Set your home location, viewing radius, and airport runways."
+                        title = "Location and runways",
+                        subtitle = "${cfg.locationName} · ${cfg.airport.icao}".trimEnd(' ', '·'),
+                        expanded = locationExpanded ?: !uiState.piConnected,
+                        onExpandedChange = { locationExpanded = it },
                     ) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -1081,8 +1078,11 @@ fun ControlPanelScreen(
                 // 2. Source Section (Local Radio vs Online Feed + Skylight GitHub URL Pickers)
                 item(key = "section_source") {
                     ControlSectionCard(
-                        title = "FLIGHT DATA SOURCE",
-                        subtitle = "Choose whether flights come from your Pi's radio receiver or the internet."
+                        title = "Flight data source",
+                        subtitle = if (uiState.piConnected) uiState.status.source.label else
+                            "Choose the Pi’s radio receiver or an online feed",
+                        expanded = sourceExpanded ?: !uiState.piConnected,
+                        onExpandedChange = { sourceExpanded = it },
                     ) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1189,7 +1189,7 @@ fun ControlPanelScreen(
                 // 3. Calibration & Projection Section
                 item(key = "section_calibration") {
                     ControlSectionCard(
-                        title = "CALIBRATION & PROJECTION",
+                        title = "Calibration and projection",
                         subtitle = "Align the projection with your ceiling and room orientation."
                     ) {
                         Text(
@@ -1341,7 +1341,7 @@ fun ControlPanelScreen(
                 // 4. Visuals & Theme Section
                 item(key = "section_visuals") {
                     ControlSectionCard(
-                        title = "VISUALS & THEME",
+                        title = "Visuals and theme",
                         subtitle = "Adjust brightness, icon size, flight trails, and colors."
                     ) {
                         Text(
@@ -1439,7 +1439,7 @@ fun ControlPanelScreen(
                 // 5. Labels, Units & Routes Section
                 item(key = "section_labels") {
                     ControlSectionCard(
-                        title = "LABELS, UNITS & ROUTES",
+                        title = "Labels, units and routes",
                         subtitle = "Choose what flight details to show and pick your units."
                     ) {
                         Text(
@@ -1711,7 +1711,7 @@ fun ControlPanelScreen(
                 // 6. Filtering & Motion Section
                 item(key = "section_filtering") {
                     ControlSectionCard(
-                        title = "FILTERING & MOTION",
+                        title = "Filtering and motion",
                         subtitle = "Filter flights by altitude and tune motion smoothness."
                     ) {
                         LabeledSlider(
@@ -1809,7 +1809,7 @@ fun ControlPanelScreen(
                 // 7. Overlays & Sky Layer Section
                 item(key = "section_overlays") {
                     ControlSectionCard(
-                        title = "OVERLAYS & SKY LAYER",
+                        title = "Overlays and sky",
                         subtitle = "Toggle radar rings, stars, constellations, planets, and satellites."
                     ) {
                         ControlToggleRow(
@@ -2082,7 +2082,7 @@ fun ControlPanelScreen(
                 // 8. System Section
                 item(key = "section_system") {
                     ControlSectionCard(
-                        title = "SYSTEM",
+                        title = "System",
                         subtitle = if (caps.supportsTelemetry) {
                             "Privacy preferences and reset options."
                         } else {
@@ -2248,6 +2248,8 @@ fun ControlPanelScreen(
 private fun ControlSectionCard(
     title: String,
     subtitle: String? = null,
+    expanded: Boolean = true,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     Card(
@@ -2261,21 +2263,31 @@ private fun ControlSectionCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = TelemetryCyan
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MutedSlate
+            Row(
+                modifier = Modifier.fillMaxWidth().then(
+                    if (onExpandedChange == null) Modifier else Modifier
+                        .heightIn(min = 48.dp)
+                        .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+                        .clickable(role = Role.Button) { onExpandedChange(!expanded) },
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, color = LuminousIce)
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MutedSlate)
+                    }
+                }
+                if (onExpandedChange != null) {
+                    Icon(
+                        if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = MutedSlate,
                     )
                 }
             }
-            content()
+            if (expanded) content()
         }
     }
 }

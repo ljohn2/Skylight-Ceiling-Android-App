@@ -34,11 +34,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -68,10 +66,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -91,6 +89,7 @@ import com.example.skylight.model.RadioUrlPresets
 import com.example.skylight.ui.DebugSourceMode
 import com.example.skylight.ui.SkylightControlUiState
 import com.example.skylight.ui.components.UrlActiveHelperCaption
+import com.example.skylight.ui.components.SkylightScreenHeader
 import com.example.skylight.ui.components.UrlPickerTextField
 import com.example.skylight.ui.components.UrlPresetChipsRow
 import com.example.skylight.ui.theme.AltitudeGold
@@ -110,6 +109,8 @@ import com.example.skylight.ui.theme.skylightTextFieldColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import org.json.JSONException
+import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -131,16 +132,17 @@ fun RadioDebugScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var onlyWithPosition by remember { mutableStateOf(false) }
-    var endpointExpanded by remember { mutableStateOf(true) }
     val listState = rememberLazyListState()
 
     val isRadioDump = uiState.debugMode == DebugSourceMode.RADIO_DUMP
-    val accentColor = if (isRadioDump) TelemetryCyan else AltitudeTeal
+    val accentColor = TelemetryCyan
     val snapshot = if (isRadioDump) uiState.radioSnapshot else uiState.webFeedSnapshot
     val currentUrl = if (isRadioDump) uiState.radioUrl else uiState.webFeedUrl
     val onSetUrl = if (isRadioDump) onSetRadioUrl else onSetWebFeedUrl
     val isLoading = if (isRadioDump) uiState.radioLoading else uiState.webFeedLoading
     val currentError = if (isRadioDump) uiState.radioError else uiState.webFeedError
+    var endpointExpansion by rememberSaveable(isRadioDump) { mutableStateOf<Boolean?>(null) }
+    val endpointExpanded = endpointExpansion ?: (snapshot == null || currentError != null)
     val onFetch = if (isRadioDump) onFetchRadio else onFetchWebFeed
     val autoRefresh = if (isRadioDump) uiState.radioAutoRefresh else uiState.webFeedAutoRefresh
     val onToggleRefresh = if (isRadioDump) onToggleAutoRefresh else onToggleWebFeedAutoRefresh
@@ -190,23 +192,14 @@ fun RadioDebugScreen(
     }
 
     val rawJson = snapshot?.rawJson ?: "{}"
-    val jsonChunks = remember(rawJson) {
-        val formatted = if (!rawJson.contains('\n') || rawJson.indexOf('\n') > 400) {
-            rawJson
-                .replace("},{", "},\n{")
-                .replace(":[{", ":[\n{")
-                .replace("}]", "}\n]")
-        } else {
+    val jsonChunks = remember(rawJson, selectedTab) {
+        if (selectedTab != 1) return@remember emptyList<String>()
+        val formatted = try {
+            JSONObject(rawJson).toString(2)
+        } catch (_: JSONException) {
             rawJson
         }
-        val lines = formatted.lineSequence().flatMap { line ->
-            if (line.length <= 160) {
-                sequenceOf(line)
-            } else {
-                line.chunkedSequence(160)
-            }
-        }.toList()
-        if (lines.isEmpty()) listOf("{}") else lines.chunked(24).map { it.joinToString("\n") }
+        formatted.lineSequence().chunked(24) { it.joinToString("\n") }.toList()
     }
 
     Box(
@@ -222,99 +215,22 @@ fun RadioDebugScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top Navigation Bar (stays pinned while the rest of the debug screen scrolls smoothly)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier
-                            .testTag("radio_back_button")
-                            .size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.nav_control_panel),
-                            tint = TelemetryCyan
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Column {
-                        Text(
-                            text = if (isRadioDump) "Local Radio Debug" else "Online Feed Debug",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = LuminousIce,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (isRadioDump) {
-                                "Direct Pi dump1090 / readsb aircraft.json"
-                            } else {
-                                "Live flight JSON from online community feeds"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MutedSlate,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                // Live status pill
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = DeepSpaceSurface,
-                    modifier = Modifier.border(
-                        1.dp,
-                        if (currentError != null) EmergencyCoral
-                        else if (snapshot != null) EmeraldStatus
-                        else GridLineBlue,
-                        RoundedCornerShape(20.dp)
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isLoading) AltitudeGold
-                                    else if (currentError != null) EmergencyCoral
-                                    else if (snapshot != null) EmeraldStatus
-                                    else MutedSlate
-                                )
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isLoading) {
-                                "Polling…"
-                            } else if (snapshot != null) {
-                                "${snapshot.aircraft.size} ac"
-                            } else if (currentError != null) {
-                                "Offline"
-                            } else {
-                                "Ready"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LuminousIce,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
+            SkylightScreenHeader(
+                title = "Radio debug",
+                subtitle = if (isRadioDump) "Local receiver diagnostics" else "Online flight feed diagnostics",
+                status = when {
+                    isLoading -> "Fetching"
+                    currentError != null -> "Offline"
+                    snapshot != null -> "${snapshot.aircraft.size} aircraft"
+                    else -> "Ready"
+                },
+                statusColor = when {
+                    isLoading -> AltitudeGold
+                    currentError != null -> EmergencyCoral
+                    snapshot != null -> EmeraldStatus
+                    else -> MutedSlate
+                },
+            )
 
             // Unified scrollable body so endpoint controls, stats, tabs, aircraft cards,
             // and raw JSON all scroll cleanly together without cramping or nested scroll traps.
@@ -377,7 +293,7 @@ fun RadioDebugScreen(
                                 }
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = AltitudeTeal,
+                                selectedContainerColor = TelemetryCyan,
                                 selectedLabelColor = ObsidianBlack,
                                 containerColor = DeepSpaceSurface,
                                 labelColor = LuminousIce
@@ -408,20 +324,19 @@ fun RadioDebugScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 40.dp)
-                                    .clickable { endpointExpanded = !endpointExpanded },
+                                    .clickable { endpointExpansion = !endpointExpanded },
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = if (isRadioDump) {
-                                            "RECEIVER FEED URL"
+                                            "Receiver feed"
                                         } else {
-                                            "ONLINE FEED URL"
+                                            "Online feed endpoint"
                                         },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = accentColor,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = LuminousIce,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -462,7 +377,7 @@ fun RadioDebugScreen(
                                         }
                                     }
                                     IconButton(
-                                        onClick = { endpointExpanded = !endpointExpanded },
+                                        onClick = { endpointExpansion = !endpointExpanded },
                                         modifier = Modifier
                                             .size(48.dp)
                                             .testTag("toggle_endpoint_card_button")
@@ -672,27 +587,23 @@ fun RadioDebugScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         RadioStatPill(
-                            label = "Msgs",
+                            label = "Messages",
                             value = snapshot?.totalMessages?.toString() ?: "—",
-                            accentColor = TelemetryCyan,
                             modifier = Modifier.weight(1f)
                         )
                         RadioStatPill(
-                            label = "Planes",
+                            label = "Aircraft",
                             value = snapshot?.totalCount?.toString() ?: "0",
-                            accentColor = AltitudeSkyBlue,
                             modifier = Modifier.weight(1f)
                         )
                         RadioStatPill(
                             label = "GPS",
                             value = snapshot?.positionedCount?.toString() ?: "0",
-                            accentColor = AltitudeTeal,
                             modifier = Modifier.weight(1f)
                         )
                         RadioStatPill(
                             label = "RSSI",
                             value = snapshot?.averageRssi?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
-                            accentColor = AltitudeGold,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -798,7 +709,7 @@ fun RadioDebugScreen(
                                     )
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = AltitudeTeal,
+                                    selectedContainerColor = TelemetryCyan,
                                     selectedLabelColor = ObsidianBlack,
                                     containerColor = ElevatedCockpitSurface,
                                     labelColor = LuminousIce
@@ -997,7 +908,6 @@ fun RadioDebugScreen(
 private fun RadioStatPill(
     label: String,
     value: String,
-    accentColor: Color,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -1010,9 +920,8 @@ private fun RadioStatPill(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = label.uppercase(),
+                text = label,
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = 9.sp,
                 color = MutedSlate,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1023,7 +932,7 @@ private fun RadioStatPill(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
-                color = accentColor,
+                color = LuminousIce,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1102,31 +1011,12 @@ private fun RadioAircraftCard(
 
                 // Signal Strength RSSI
                 ac.rssiDb?.let { rssi ->
-                    val signalColor = when {
-                        rssi > -15.0 -> EmeraldStatus
-                        rssi > -25.0 -> AltitudeGold
-                        else -> EmergencyCoral
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Info,
-                            contentDescription = "Signal",
-                            tint = signalColor,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = String.format(Locale.US, "%.1f dB", rssi),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = signalColor,
-                            maxLines = 1
-                        )
-                    }
+                    Text(
+                        text = String.format(Locale.US, "RSSI %.1f dB", rssi),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MutedSlate,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
                 }
             }
 
@@ -1155,23 +1045,11 @@ private fun RadioAircraftCard(
                 }
 
                 ac.trackDeg?.let { trk ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            tint = AltitudeGold,
-                            modifier = Modifier
-                                .size(12.dp)
-                                .rotate(trk.toFloat() - 90f)
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = "${trk.toInt()}°",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            color = AltitudeGold
-                        )
-                    }
+                    Text(
+                        text = "Track ${trk.toInt()}°",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LuminousIce,
+                    )
                 }
 
                 Text(
