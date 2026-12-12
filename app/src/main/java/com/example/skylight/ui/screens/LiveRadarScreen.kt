@@ -541,11 +541,17 @@ fun LiveRadarScreen(
             verticalArrangement = Arrangement.spacedBy(if (isFullScreen) 6.dp else 10.dp)
         ) {
             if (!isFullScreen) {
+            val mirrorLabel = when {
+                mirrorX && mirrorY -> "Mirror: both axes"
+                mirrorX -> "Mirror: look-up"
+                mirrorY -> "Mirror: vertical"
+                else -> "Mirror: off"
+            }
             val airportLabel = if (cfg.airport.icao.isNotBlank()) " · ${cfg.airport.icao}" else ""
             SkylightScreenHeader(
                 modifier = Modifier.padding(horizontal = 12.dp),
                 title = "Sky",
-                subtitle = "${cfg.locationName}$airportLabel",
+                subtitle = "${cfg.locationName}$airportLabel\n$mirrorLabel  \u00b7  ${uiState.status.source.label}",
                 status = when {
                     uiState.radarError != null -> "Offline"
                     cfg.planetariumMode -> "Sky only"
@@ -590,12 +596,6 @@ fun LiveRadarScreen(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val mirrorLabel = when {
-                            mirrorX && mirrorY -> "Mirror: horizontal + vertical"
-                            mirrorX -> "Mirror: look-up"
-                            mirrorY -> "Mirror: vertical"
-                            else -> "Mirror: off"
-                        }
                         RadarQuickAction(
                             label = mirrorLabel,
                             onClick = onToggleMirror,

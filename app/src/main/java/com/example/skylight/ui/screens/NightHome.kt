@@ -69,6 +69,7 @@ internal fun NightHome(
     var name by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf<String?>(null) }
     val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    var invalidScene by remember { mutableStateOf(false) }
     val enabled = state.piConnected
     val glow by animateFloatAsState(cfg.brightness, spring(stiffness = 250f), label = "Horizon")
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
@@ -113,7 +114,7 @@ internal fun NightHome(
             }
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Scenes", Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Themes", Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                     TextButton({ name = ""; naming = true }) { Text("+ Save scene") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -146,15 +147,22 @@ internal fun NightHome(
                     }
                 }
                 if (scenes.isNotEmpty()) {
-                    Text("Saved on this phone", Modifier.padding(top = 18.dp), color = MutedSlate,
+                    Text("Saved scenes", Modifier.padding(top = 18.dp), color = MutedSlate,
                         style = MaterialTheme.typography.labelLarge)
                 }
                 scenes.forEach { key ->
                     Row(Modifier.fillMaxWidth().padding(top=8.dp),verticalAlignment=Alignment.CenterVertically) {
                         TextButton({
-                            val values = prefs.getString(key,null)?.split("|") ?: return@TextButton
-                            update { it.copy(theme = ThemeMode.valueOf(values[0]), brightness = values[1].toFloat(),
-                                projectionMode = ProjectionMode.valueOf(values[2])) }
+                            val parts = (prefs.all[key] as? String)?.split('|').orEmpty()
+                            val theme = ThemeMode.entries.find { it.name == parts.getOrNull(0) }
+                            val brightness = parts.getOrNull(1)?.toFloatOrNull()
+                            val projection = ProjectionMode.entries.find { it.name == parts.getOrNull(2) }
+                            if (parts.size != 3 || theme == null || projection == null ||
+                                brightness == null || brightness !in 0.1f..1f) {
+                                invalidScene = true
+                            } else {
+                                update { it.copy(theme = theme, brightness = brightness, projectionMode = projection) }
+                            }
                         },Modifier.weight(1f)) { Text(key) }
                         TextButton({ removing = key }) { Text("Delete",color = MutedSlate) }
                     }
@@ -163,10 +171,20 @@ internal fun NightHome(
             state.feedbackMessage?.let { Text(it, color=MutedSlate) }
         }
     }
+    if (invalidScene) AlertDialog(
+        onDismissRequest = { invalidScene = false },
+        title = { Text("Cannot load scene") },
+        text = { Text("This scene has missing or unsupported settings. Your projection is unchanged.") },
+        confirmButton = { TextButton({ invalidScene = false }) { Text("OK") } }
+    )
     if (naming) AlertDialog(onDismissRequest={ naming=false }, title={ Text("Save scene") },
         text={ Column {
             Text("Save the theme, brightness and projection mode on this phone.")
-            OutlinedTextField(name,{ name=it.take(40) },singleLine=true,label={ Text("Scene name") })
+            val duplicate = name.trim() in scenes
+            OutlinedTextField(name, { name = it.take(40) }, singleLine = true,
+                label = { Text("Scene name") }, isError = duplicate,
+                supportingText = { if (duplicate) Text("Name already used. Choose another.") })
+
         } }, confirmButton={ TextButton({
             prefs.edit { putString(name.trim(),"${cfg.theme.name}|${cfg.brightness}|${cfg.projectionMode.name}") }
             scenes=prefs.all.keys.sorted()
