@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -517,7 +518,7 @@ fun LiveRadarScreen(
     val latestZoomMiles by rememberUpdatedState(zoomMiles)
     val latestOnResetZoom by rememberUpdatedState(onResetZoom)
 
-    Box(
+    androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .pointerInput(isFullScreen) {
@@ -531,349 +532,17 @@ fun LiveRadarScreen(
             .background(if (isFullScreen) resolvedPalette.bg else ObsidianBlack),
         contentAlignment = Alignment.TopCenter
     ) {
-        Column(
-            modifier = Modifier
-                .then(if (isFullScreen) Modifier.fillMaxSize() else Modifier.widthIn(max = 760.dp).fillMaxSize())
-                .padding(
-                    horizontal = 4.dp,
-                    vertical = if (isFullScreen) 4.dp else 12.dp
-                ),
-            verticalArrangement = Arrangement.spacedBy(if (isFullScreen) 6.dp else 10.dp)
-        ) {
-            if (!isFullScreen) {
-            val mirrorLabel = when {
-                mirrorX && mirrorY -> "Mirror: both axes"
-                mirrorX -> "Mirror: look-up"
-                mirrorY -> "Mirror: vertical"
-                else -> "Mirror: off"
-            }
-            val airportLabel = if (cfg.airport.icao.isNotBlank()) " · ${cfg.airport.icao}" else ""
-            SkylightScreenHeader(
-                modifier = Modifier.padding(horizontal = 12.dp),
-                title = "Sky",
-                subtitle = "${cfg.locationName}$airportLabel\n$mirrorLabel  \u00b7  ${uiState.status.source.label}",
-                status = when {
-                    uiState.radarError != null -> "Offline"
-                    cfg.planetariumMode -> "Sky only"
-                    !uiState.radarPolling -> "Paused"
-                    else -> "${aircraftList.size} aircraft"
-                },
-                statusColor = when {
-                    uiState.radarError != null -> EmergencyCoral
-                    !uiState.radarPolling -> AltitudeGold
-                    else -> EmeraldStatus
-                },
-            )
-
-            Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                RadarQuickAction("Display settings", { showDisplayTray = true }, modifier = Modifier.weight(1f).testTag("radar_display_tray_toggle"))
-                RadarQuickAction("Full screen", onToggleFullScreen, modifier = Modifier.weight(1f).testTag("radar_fullscreen_toggle_button"))
-            }
-
-            if (showDisplayTray) {
-                ModalBottomSheet(
-                    onDismissRequest = { showDisplayTray = false },
-                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                    containerColor = DeepSpaceSurface,
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)
-                            .testTag("radar_display_tray"),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "Display settings",
-                                style = MaterialTheme.typography.titleLarge,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = { showDisplayTray = false }) { Text("Done") }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RadarQuickAction(
-                            label = mirrorLabel,
-                            onClick = onToggleMirror,
-                            modifier = Modifier.weight(1f).testTag("radar_mirror_toggle_button"),
-                        )
-                        RadarQuickAction(
-                            label = "Feed: ${uiState.status.source.label}",
-                            onClick = onToggleFeedSource,
-                            modifier = Modifier.weight(1f).testTag("radar_feed_source_button"),
-                        )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Aircraft icon size",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = LuminousIce
-                                )
-                                Text(
-                                    text = "Applies to the preview and projector",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MutedSlate
-                                )
-                            }
-                            Text(
-                                text = "${cfg.glyphSizePx} px",
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                color = TelemetryCyan
-                            )
-                        }
-
-                        Slider(
-                            value = cfg.glyphSizePx.toFloat().coerceIn(6f, 40f),
-                            onValueChange = { px -> onUpdateConfig { it.copy(glyphSizePx = px.roundToInt()) } },
-                            valueRange = 6f..40f,
-                            thumb = { NightThumb() },
-                            track = { NightTrack(it) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("radar_glyph_size_slider")
-                        )
-
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf("Small" to 16, "Medium" to 24, "Large" to 32).forEach { (label, px) ->
-                                val active = cfg.glyphSizePx == px
-                                FilterChip(
-                                    selected = active,
-                                    onClick = { onUpdateConfig { it.copy(glyphSizePx = px) } },
-                                    label = { Text("$label (${px}px)", maxLines = 1) },
-                                    colors = skylightFilterChipColors(),
-                                    modifier = Modifier
-                                        .heightIn(min = 40.dp)
-                                        .testTag("radar_glyph_preset_${label.first()}")
-                                )
-                            }
-                        }
-
-                        if (caps.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_TITLE_PX)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Aircraft Label Size",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = LuminousIce
-                                    )
-                                    Text(
-                                        text = "Scales flight title labels on Live Preview and Pi",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MutedSlate
-                                    )
-                                }
-                                Text(
-                                    text = "${cfg.aircraftLabelTitlePx} px",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TelemetryCyan
-                                )
-                            }
-                            Slider(
-                                value = cfg.aircraftLabelTitlePx.toFloat().coerceIn(8f, 32f),
-                                onValueChange = { px ->
-                                    onUpdateConfig { it.copy(aircraftLabelTitlePx = px.roundToInt()) }
-                                },
-                                valueRange = 8f..32f,
-                                thumb = { NightThumb() },
-                                track = { NightTrack(it) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("radar_aircraft_title_size_slider")
-                            )
-                        }
-
-                        if (caps.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_SUB_PX)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Aircraft Detail Size",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = LuminousIce
-                                    )
-                                    Text(
-                                        text = "Scales altitude, speed, and route text",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MutedSlate
-                                    )
-                                }
-                                Text(
-                                    text = "${cfg.aircraftLabelSubPx} px",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TelemetryCyan
-                                )
-                            }
-                            Slider(
-                                value = cfg.aircraftLabelSubPx.toFloat().coerceIn(7f, 28f),
-                                onValueChange = { px ->
-                                    onUpdateConfig { it.copy(aircraftLabelSubPx = px.roundToInt()) }
-                                },
-                                valueRange = 7f..28f,
-                                thumb = { NightThumb() },
-                                track = { NightTrack(it) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("radar_aircraft_sub_size_slider")
-                            )
-                        }
-
-                        Text("Sky and overlays", style = MaterialTheme.typography.titleMedium)
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = cfg.showStars,
-                                onClick = { onUpdateConfig { it.copy(showStars = !it.showStars) } },
-                                label = { Text("Stars (${skySnapshot.stars.size})", maxLines = 1) },
-                                colors = skylightFilterChipColors(),
-                                modifier = Modifier
-                                    .heightIn(min = 40.dp)
-                                    .testTag("radar_toggle_stars")
-                            )
-                            FilterChip(
-                                selected = cfg.showPlanets,
-                                onClick = { onUpdateConfig { it.copy(showPlanets = !it.showPlanets) } },
-                                label = { Text("Planets (${skySnapshot.planets.size})", maxLines = 1) },
-                                colors = skylightFilterChipColors(),
-                                modifier = Modifier
-                                    .heightIn(min = 40.dp)
-                                    .testTag("radar_toggle_planets")
-                            )
-                            FilterChip(
-                                selected = cfg.showSatellites,
-                                onClick = { onUpdateConfig { it.copy(showSatellites = !it.showSatellites) } },
-                                label = { Text("Satellites (${visibleSatellites.size})", maxLines = 1) },
-                                colors = skylightFilterChipColors(),
-                                modifier = Modifier
-                                    .heightIn(min = 40.dp)
-                                    .testTag("radar_toggle_satellites")
-                            )
-                            FilterChip(
-                                selected = cfg.showAirport,
-                                onClick = { onUpdateConfig { it.copy(showAirport = !it.showAirport) } },
-                                label = { Text("Runways", maxLines = 1) },
-                                colors = skylightFilterChipColors(),
-                                modifier = Modifier
-                                    .heightIn(min = 40.dp)
-                                    .testTag("radar_toggle_runways")
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Sky Event Alerts Banner (ISS passes, bright planets, Moon phase)
-            if (skyEventBannerText != null && !isFullScreen) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = DeepSpaceSurface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, AltitudeGold.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                        .testTag("radar_sky_events_banner")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Star,
-                            contentDescription = null,
-                            tint = AltitudeGold,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = skyEventBannerText,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = LuminousIce,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            // Explicit offline / error banner when live feed is unreachable
-            if (uiState.radarError != null && !cfg.planetariumMode && !isFullScreen) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = EmergencyCoral.copy(alpha = 0.14f)),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, EmergencyCoral.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                        .testTag("radar_error_banner")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Warning,
-                            contentDescription = "Feed Offline",
-                            tint = EmergencyCoral,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = uiState.radarError,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = EmergencyCoral,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            onClick = onRetryFeed,
-                            modifier = Modifier.testTag("radar_retry_button")
-                        ) {
-                            Text(
-                                text = "Retry",
-                                color = TelemetryCyan,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-            } // end if (!isFullScreen)
-
+        val compact = maxHeight < 560.dp || maxWidth < 360.dp || density.fontScale > 1.2f
+        val sideBySide = !isFullScreen && maxWidth >= 500.dp && maxWidth > maxHeight
+        val radarWidth = minOf(maxHeight, maxWidth - 316.dp)
+        val radar: @Composable (Modifier) -> Unit = { viewport ->
             // Radar & Sky Dome Canvas Container
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = if (isFullScreen) resolvedPalette.bg else ObsidianBlack
                 ),
                 shape = RoundedCornerShape(if (isFullScreen) 0.dp else 16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                modifier = viewport
             ) {
                 Box(
                     modifier = Modifier
@@ -883,7 +552,6 @@ fun LiveRadarScreen(
                 ) {
                     Canvas(
                         modifier = Modifier
-                            .fillMaxSize()
                             .aspectRatio(1f)
                             .clip(CircleShape)
                             .pointerInput(Unit) {
@@ -1376,6 +1044,355 @@ fun LiveRadarScreen(
                     }
                 }
             }
+        }
+        if (sideBySide) {
+            radar(Modifier.align(Alignment.CenterStart).size(radarWidth))
+        }
+        val minContentHeight = (360 + 140 * (density.fontScale - 1f).coerceAtLeast(0f)).dp
+        val scrollControls = !isFullScreen && !sideBySide && maxHeight < minContentHeight
+        Column(
+            modifier = Modifier
+                .then(when {
+                    isFullScreen -> Modifier.fillMaxSize()
+                    sideBySide -> Modifier.fillMaxSize().padding(start = radarWidth).verticalScroll(rememberScrollState())
+                    else -> Modifier.widthIn(max = 760.dp).fillMaxSize()
+                })
+                .then(if (scrollControls) Modifier.verticalScroll(rememberScrollState()).height(minContentHeight) else Modifier)
+                .padding(
+                    horizontal = 4.dp,
+                    vertical = if (isFullScreen) 4.dp else 12.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (isFullScreen) 6.dp else 10.dp)
+        ) {
+            if (!isFullScreen) {
+            val mirrorLabel = when {
+                mirrorX && mirrorY -> "Mirror: both axes"
+                mirrorX -> "Mirror: look-up"
+                mirrorY -> "Mirror: vertical"
+                else -> "Mirror: off"
+            }
+            val airportLabel = if (cfg.airport.icao.isNotBlank()) " · ${cfg.airport.icao}" else ""
+            SkylightScreenHeader(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                title = "Sky",
+                subtitle = if (compact) "$mirrorLabel / ${uiState.status.source.label}" else "${cfg.locationName}$airportLabel\n$mirrorLabel  \u00b7  ${uiState.status.source.label}",
+                status = when {
+                    uiState.radarError != null -> "Offline"
+                    cfg.planetariumMode -> "Sky only"
+                    !uiState.radarPolling -> "Paused"
+                    else -> "${aircraftList.size} aircraft"
+                },
+                statusColor = when {
+                    uiState.radarError != null -> EmergencyCoral
+                    !uiState.radarPolling -> AltitudeGold
+                    else -> EmeraldStatus
+                },
+            )
+
+            Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                RadarQuickAction("Display settings", { showDisplayTray = true }, modifier = Modifier.weight(1f).testTag("radar_display_tray_toggle"))
+                RadarQuickAction("Full screen", onToggleFullScreen, modifier = Modifier.weight(1f).testTag("radar_fullscreen_toggle_button"))
+            }
+
+            if (showDisplayTray) {
+                ModalBottomSheet(
+                    onDismissRequest = { showDisplayTray = false },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                    containerColor = DeepSpaceSurface,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)
+                            .testTag("radar_display_tray"),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Display settings",
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { showDisplayTray = false }) { Text("Done") }
+                        }
+
+                        uiState.feedbackMessage?.let { message ->
+                            Text(message, color = LuminousIce, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RadarQuickAction(
+                            label = mirrorLabel,
+                            onClick = onToggleMirror,
+                            modifier = Modifier.weight(1f).testTag("radar_mirror_toggle_button"),
+                        )
+                        RadarQuickAction(
+                            label = "Feed: ${uiState.status.source.label}",
+                            onClick = onToggleFeedSource,
+                            modifier = Modifier.weight(1f).testTag("radar_feed_source_button"),
+                        )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Aircraft icon size",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = LuminousIce
+                                )
+                                Text(
+                                    text = "Applies to the preview and projector",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedSlate
+                                )
+                            }
+                            Text(
+                                text = "${cfg.glyphSizePx} px",
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = TelemetryCyan
+                            )
+                        }
+
+                        Slider(
+                            value = cfg.glyphSizePx.toFloat().coerceIn(6f, 40f),
+                            onValueChange = { px -> onUpdateConfig { it.copy(glyphSizePx = px.roundToInt()) } },
+                            valueRange = 6f..40f,
+                            thumb = { NightThumb() },
+                            track = { NightTrack(it) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("radar_glyph_size_slider")
+                        )
+
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf("Small" to 16, "Medium" to 24, "Large" to 32).forEach { (label, px) ->
+                                val active = cfg.glyphSizePx == px
+                                FilterChip(
+                                    selected = active,
+                                    onClick = { onUpdateConfig { it.copy(glyphSizePx = px) } },
+                                    label = { Text("$label (${px}px)", maxLines = 1) },
+                                    colors = skylightFilterChipColors(),
+                                    modifier = Modifier
+                                        .heightIn(min = 40.dp)
+                                        .testTag("radar_glyph_preset_${label.first()}")
+                                )
+                            }
+                        }
+
+                        if (caps.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_TITLE_PX)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Aircraft Label Size",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = LuminousIce
+                                    )
+                                    Text(
+                                        text = "Scales flight title labels on Live Preview and Pi",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MutedSlate
+                                    )
+                                }
+                                Text(
+                                    text = "${cfg.aircraftLabelTitlePx} px",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TelemetryCyan
+                                )
+                            }
+                            Slider(
+                                value = cfg.aircraftLabelTitlePx.toFloat().coerceIn(8f, 32f),
+                                onValueChange = { px ->
+                                    onUpdateConfig { it.copy(aircraftLabelTitlePx = px.roundToInt()) }
+                                },
+                                valueRange = 8f..32f,
+                                thumb = { NightThumb() },
+                                track = { NightTrack(it) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("radar_aircraft_title_size_slider")
+                            )
+                        }
+
+                        if (caps.supports(ConfigFeatureKeys.AIRCRAFT_LABEL_SUB_PX)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Aircraft Detail Size",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = LuminousIce
+                                    )
+                                    Text(
+                                        text = "Scales altitude, speed, and route text",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MutedSlate
+                                    )
+                                }
+                                Text(
+                                    text = "${cfg.aircraftLabelSubPx} px",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TelemetryCyan
+                                )
+                            }
+                            Slider(
+                                value = cfg.aircraftLabelSubPx.toFloat().coerceIn(7f, 28f),
+                                onValueChange = { px ->
+                                    onUpdateConfig { it.copy(aircraftLabelSubPx = px.roundToInt()) }
+                                },
+                                valueRange = 7f..28f,
+                                thumb = { NightThumb() },
+                                track = { NightTrack(it) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("radar_aircraft_sub_size_slider")
+                            )
+                        }
+
+                        Text("Sky and overlays", style = MaterialTheme.typography.titleMedium)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = cfg.showStars,
+                                onClick = { onUpdateConfig { it.copy(showStars = !it.showStars) } },
+                                label = { Text("Stars (${skySnapshot.stars.size})", maxLines = 1) },
+                                colors = skylightFilterChipColors(),
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("radar_toggle_stars")
+                            )
+                            FilterChip(
+                                selected = cfg.showPlanets,
+                                onClick = { onUpdateConfig { it.copy(showPlanets = !it.showPlanets) } },
+                                label = { Text("Planets (${skySnapshot.planets.size})", maxLines = 1) },
+                                colors = skylightFilterChipColors(),
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("radar_toggle_planets")
+                            )
+                            FilterChip(
+                                selected = cfg.showSatellites,
+                                onClick = { onUpdateConfig { it.copy(showSatellites = !it.showSatellites) } },
+                                label = { Text("Satellites (${visibleSatellites.size})", maxLines = 1) },
+                                colors = skylightFilterChipColors(),
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("radar_toggle_satellites")
+                            )
+                            FilterChip(
+                                selected = cfg.showAirport,
+                                onClick = { onUpdateConfig { it.copy(showAirport = !it.showAirport) } },
+                                label = { Text("Runways", maxLines = 1) },
+                                colors = skylightFilterChipColors(),
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("radar_toggle_runways")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Sky Event Alerts Banner (ISS passes, bright planets, Moon phase)
+            if (skyEventBannerText != null && !isFullScreen) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = DeepSpaceSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, AltitudeGold.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                        .testTag("radar_sky_events_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = null,
+                            tint = AltitudeGold,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = skyEventBannerText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = LuminousIce,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Explicit offline / error banner when live feed is unreachable
+            if (uiState.radarError != null && !cfg.planetariumMode && !isFullScreen) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = EmergencyCoral.copy(alpha = 0.14f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, EmergencyCoral.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                        .testTag("radar_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = "Feed Offline",
+                            tint = EmergencyCoral,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = uiState.radarError,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmergencyCoral,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onRetryFeed,
+                            modifier = Modifier.testTag("radar_retry_button")
+                        ) {
+                            Text(
+                                text = "Retry",
+                                color = TelemetryCyan,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+            } // end if (!isFullScreen)
+
+            if (!sideBySide) radar(Modifier.fillMaxWidth().weight(1f))
 
             // Dedicated Bottom Thumb-Zone Control Dock (hidden in full-screen standalone display mode)
             if (!isFullScreen) {
@@ -1405,10 +1422,13 @@ fun LiveRadarScreen(
                             contentPadding = PaddingValues(horizontal = 8.dp),
                             modifier = Modifier.heightIn(min = 48.dp).testTag("radar_play_pause_button"),
                         ) {
-                            Text(if (uiState.radarPolling) "Pause" else "Resume")
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(if (uiState.radarPolling) "Pause" else "Resume")
+                                if (compact) Text(formattedZoom, style = MaterialTheme.typography.labelSmall)
+                            }
                         }
 
-                        Column {
+                        if (!compact) Column {
                             Text(
                                 text = "RANGE",
                                 style = MaterialTheme.typography.labelSmall,
@@ -1746,7 +1766,7 @@ fun LiveRadarScreen(
                         }
                     }
                 }
-            } else if (!isFullScreen) {
+            } else if (!isFullScreen && !compact) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

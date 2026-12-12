@@ -111,6 +111,7 @@ class SkylightViewModel(
     private val webFeedFetchMutex = Mutex()
     private val radarFetchMutex = Mutex()
     private val statusFetchMutex = Mutex()
+    private val sourceMutex = Mutex()
     private val trailHistory: MutableMap<String, ArrayDeque<TrailPoint>> = LinkedHashMap()
     private val trailLastSeenMillis: MutableMap<String, Long> = HashMap()
 
@@ -272,11 +273,17 @@ class SkylightViewModel(
                 val state = _uiState.value
                 if (state.currentScreen != AppScreen.CONTROL_PANEL && state.currentScreen != AppScreen.HOME) continue
                 val url = state.piUrl
-                if (url.isBlank()) continue
+                if (state.isSyncing || PiControlClient.validatedAddress(url) == null) continue
                 if (!statusFetchMutex.tryLock()) continue
                 try {
                     val remoteStatus = client.fetchStatus(url)
+                    if (_uiState.value.piUrl != url || _uiState.value.isSyncing) continue
                     if (remoteStatus != null) {
+                        if (!_uiState.value.piConnected) {
+                            // Read the new server's config before enabling Home controls.
+                            syncWithPi()
+                            continue
+                        }
                         _uiState.update {
                             it.copy(piConnected = true, status = remoteStatus)
                         }
@@ -305,7 +312,7 @@ class SkylightViewModel(
                         }
                     } else {
                         _uiState.update {
-                            it.copy(piConnected = false)
+                            it.copy(piConnected = false, piConnectionMessage = "Connection lost. Check the Pi address and Wi-Fi.")
                         }
                     }
                 } finally {
@@ -383,11 +390,7 @@ class SkylightViewModel(
     }
 
     fun addSavedUrl(url: String) {
-        var formatted = url.trim().removeSuffix("/")
-        if (formatted.isBlank() || PiControlClient.isExcludedUrl(formatted)) return
-        if (!formatted.startsWith("http://") && !formatted.startsWith("https://")) {
-            formatted = "http://$formatted"
-        }
+        val formatted = PiControlClient.validatedAddress(url) ?: return
         if (PiControlClient.isExcludedUrl(formatted)) return
         val current = _uiState.value.savedUrls
         if (!current.contains(formatted)) {
@@ -409,16 +412,21 @@ class SkylightViewModel(
         val clean = url.trim()
         val prevUrl = _uiState.value.piUrl
         val urlChanged = !client.normalizeBaseUrl(clean).equals(client.normalizeBaseUrl(prevUrl), ignoreCase = true)
+        if (urlChanged) {
+            configRevision++
+            patchConfigJob?.cancel()
+        }
         val derivedRadio = resolvePhoneRadioUrl(_uiState.value.config.radioUrl, clean)
         _uiState.update {
             it.copy(
                 piUrl = clean,
+                piConnected = !urlChanged && it.piConnected,
                 radioUrl = derivedRadio,
                 serverCapabilities = if (urlChanged) ServerCapabilities() else it.serverCapabilities,
                 piConnectionMessage = null
             )
         }
-        if (clean.isNotBlank() && !PiControlClient.isExcludedUrl(clean)) {
+        if (PiControlClient.validatedAddress(clean) != null && !PiControlClient.isExcludedUrl(clean)) {
             try {
                 prefs.edit {
                     putString("pi_url", clean)
@@ -431,6 +439,10 @@ class SkylightViewModel(
 
     fun syncWithPi() {
         val url = _uiState.value.piUrl
+        if (PiControlClient.validatedAddress(url) == null) {
+            setFeedbackMessage("Enter the Pi host or IP address, including the port if needed.")
+            return
+        }
         if (syncPiJob?.isActive == true && activeSyncUrl == url) return
         syncPiJob?.cancel()
         activeSyncUrl = url
@@ -469,7 +481,7 @@ class SkylightViewModel(
                         it.copy(
                             piConnected = false,
                             isSyncing = false,
-                            piConnectionMessage = "Couldn't reach your Pi. Changes are saved here and will sync once connected."
+                            piConnectionMessage = "Couldn't reach your Pi. Check the address and Wi-Fi, then tap Sync."
                         )
                     }
                 }
@@ -555,7 +567,24 @@ class SkylightViewModel(
                 val latestCfg = currentState.config
                 val latestCaps = currentState.serverCapabilities
                 val syncedResult = client.patchConfigDiff(latestUrl, lastSyncedConfig, latestCfg, latestCaps)
-                if (syncedResult != null && rev == configRevision) {
+                if (rev != configRevision || latestUrl != _uiState.value.piUrl) return@launch
+                if (syncedResult == null) {
+                    if (currentState.piConnected) {
+                        val confirmed = lastSyncedConfig
+                        val radio = resolvePhoneRadioUrl(confirmed.radioUrl, latestUrl)
+                        persistConfig(confirmed)
+                        persistRadioUrl(radio)
+                        _uiState.update {
+                            val zoom = if (confirmed.radiusMiles == latestCfg.radiusMiles) it.radarZoomMiles else confirmed.radiusMiles
+                            it.copy(config = confirmed, radioUrl = radio, radarZoomMiles = zoom,
+                                webFeedUrl = deriveWebFeedUrl(confirmed, zoom))
+                        }
+                        refreshSkyLayer()
+                        setFeedbackMessage("Could not confirm the change. Showing the last synced settings.")
+                    } else {
+                        setFeedbackMessage("Pi offline. Changes are local only.")
+                    }
+                } else {
                     lastSyncedConfig = syncedResult.config
                     persistConfig(syncedResult.config)
                     persistCapabilities(syncedResult.capabilities)
@@ -575,30 +604,29 @@ class SkylightViewModel(
     }
 
     fun switchDataSource(source: DataSourceType) {
-        clearTrails()
-        _uiState.update { state ->
-            state.copy(
-                status = state.status.copy(source = source),
-                radarError = null,
-                aircraftTrails = emptyMap()
-            )
-        }
-        if (_uiState.value.currentScreen == AppScreen.LIVE_RADAR) {
-            fetchLiveRadarFeed()
-        }
         val url = _uiState.value.piUrl
         viewModelScope.launch {
-            val remoteStatus = client.setSource(url, source)
-            if (remoteStatus != null) {
-                _uiState.update {
-                    it.copy(
-                        piConnected = true,
-                        status = remoteStatus
+            if (!sourceMutex.tryLock()) return@launch
+            try {
+                val result = client.setSource(url, source)
+                val current = _uiState.value
+                if (current.piUrl != url) return@launch
+                if (result == null && current.piConnected) {
+                    setFeedbackMessage("Could not switch the feed on the Pi.")
+                    return@launch
+                }
+                clearTrails()
+                _uiState.update { state ->
+                    state.copy(
+                        status = result ?: state.status.copy(source = source),
+                        radarError = null,
+                        aircraftTrails = emptyMap()
                     )
                 }
-                setFeedbackMessage("Switched to ${source.label}")
-            } else {
-                setFeedbackMessage("Using ${source.label}")
+                if (current.currentScreen == AppScreen.LIVE_RADAR) fetchLiveRadarFeed()
+                setFeedbackMessage(if (result == null) "Preview only: ${source.label}" else "Switched to ${result.source.label}")
+            } finally {
+                sourceMutex.unlock()
             }
         }
     }
@@ -762,16 +790,19 @@ class SkylightViewModel(
     fun resetConfig() {
         viewModelScope.launch {
             val url = _uiState.value.piUrl
-            val remoteReset = client.resetConfigWithCapabilities(url)
-            val fresh = remoteReset?.config ?: SkylightConfig()
-            val caps = remoteReset?.capabilities ?: _uiState.value.serverCapabilities
-            configRevision++
+            val revision = ++configRevision
             patchConfigJob?.cancel()
+            val remoteReset = client.resetConfigWithCapabilities(url)
+            if (revision != configRevision || url != _uiState.value.piUrl) return@launch
+            if (remoteReset == null) {
+                setFeedbackMessage("Could not reset the Pi. Check the connection and try again.")
+                return@launch
+            }
+            val fresh = remoteReset.config
+            val caps = remoteReset.capabilities
             lastSyncedConfig = fresh
             persistConfig(fresh)
-            if (remoteReset != null) {
-                persistCapabilities(caps)
-            }
+            persistCapabilities(caps)
             val resolvedRadio = resolvePhoneRadioUrl(fresh.radioUrl, url)
             persistRadioUrl(resolvedRadio)
             clearTrails()

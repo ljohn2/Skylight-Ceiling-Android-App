@@ -313,6 +313,18 @@ class PiControlClient {
             "http://skylight.local:3000"
         )
 
+        fun validatedAddress(input: String): String? {
+            val raw = input.trim()
+            val address = if ("://" in raw) raw else "http://$raw"
+            val uri = runCatching { java.net.URI(address) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase()
+            if (scheme != "http" && scheme != "https") return null
+            if (uri.host.isNullOrBlank() || uri.rawAuthority.endsWith(":") ||
+                uri.userInfo != null || uri.query != null || uri.fragment != null ||
+                (uri.port != -1 && uri.port !in 1..65535)) return null
+            return scheme + address.substringAfter(uri.scheme).trimEnd('/')
+        }
+
         fun isExcludedUrl(url: String): Boolean {
             val clean = url.trim().lowercase().removeSuffix("/")
             return clean == "http://skylight.local" ||

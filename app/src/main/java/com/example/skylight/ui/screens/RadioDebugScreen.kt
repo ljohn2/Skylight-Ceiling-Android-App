@@ -191,9 +191,9 @@ fun RadioDebugScreen(
         }
     }
 
-    val rawJson = snapshot?.rawJson ?: "{}"
+    val rawJson = snapshot?.rawJson.orEmpty()
     val jsonChunks = remember(rawJson, selectedTab) {
-        if (selectedTab != 1) return@remember emptyList<String>()
+        if (selectedTab != 1 || rawJson.isBlank()) return@remember emptyList<String>()
         val formatted = try {
             JSONObject(rawJson).toString(2)
         } catch (_: JSONException) {
@@ -783,7 +783,7 @@ fun RadioDebugScreen(
                                 SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(it.fetchTimestampMillis))
                             } ?: "—"
                             Text(
-                                text = "Received $timestampText · ${rawJson.length} B",
+                                text = if (rawJson.isBlank()) "No response" else "Received $timestampText · ${rawJson.toByteArray().size} B",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MutedSlate,
                                 maxLines = 1,
@@ -794,6 +794,7 @@ fun RadioDebugScreen(
                             Spacer(modifier = Modifier.width(8.dp))
 
                             Button(
+                                enabled = rawJson.isNotBlank(),
                                 onClick = {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     clipboard?.setPrimaryClip(ClipData.newPlainText("Skylight JSON", rawJson))

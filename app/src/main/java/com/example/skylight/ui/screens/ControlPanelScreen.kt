@@ -184,7 +184,25 @@ fun ControlPanelScreen(
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val sections = CONTROL_SECTIONS
-    val activeSectionIndex = listState.firstVisibleItemIndex.coerceIn(sections.indices)
+    val activeSectionIndex by remember(listState) {
+        androidx.compose.runtime.derivedStateOf {
+            if (!listState.canScrollForward && listState.canScrollBackward) sections.lastIndex
+            else listState.firstVisibleItemIndex.coerceIn(sections.indices)
+        }
+    }
+    var confirmReset by rememberSaveable { mutableStateOf(false) }
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Restore default settings?") },
+            text = { Text("This resets the projector settings on your Pi. Scenes saved on this phone stay here.") },
+            confirmButton = { TextButton(onClick = {
+                confirmReset = false
+                onResetConfig()
+            }) { Text("Reset projector") } },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } }
+        )
+    }
     var sectionPickerOpen by remember { mutableStateOf(false) }
     var connectionExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var locationExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
@@ -457,7 +475,7 @@ fun ControlPanelScreen(
                                     color = MutedSlate
                                 )
 
-                                val currentTrimmed = uiState.piUrl.trim().removeSuffix("/")
+                                val currentTrimmed = PiControlClient.validatedAddress(uiState.piUrl).orEmpty()
                                 if (currentTrimmed.isNotBlank() &&
                                     currentTrimmed !in uiState.savedUrls &&
                                     !PiControlClient.isExcludedUrl(currentTrimmed)
@@ -734,6 +752,9 @@ fun ControlPanelScreen(
                             }
                         }
 
+                        val latitude = latInput.trim().toDoubleOrNull()?.takeIf { it in -90.0..90.0 }
+                        val longitude = lonInput.trim().toDoubleOrNull()?.takeIf { it in -180.0..180.0 }
+                        val focus = androidx.compose.ui.platform.LocalFocusManager.current
                         // Latitude & Longitude coordinate fields
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -742,14 +763,8 @@ fun ControlPanelScreen(
                         ) {
                             OutlinedTextField(
                                 value = latInput,
-                                onValueChange = { value ->
-                                    latInput = value
-                                    val parsedLat = value.trim().toDoubleOrNull()
-                                    val parsedLon = lonInput.trim().toDoubleOrNull() ?: cfg.centerLon
-                                    if (parsedLat != null && parsedLat in -90.0..90.0) {
-                                        onSetPreciseLocation(parsedLat, parsedLon, false)
-                                    }
-                                },
+                                onValueChange = { latInput = it },
+                                isError = latitude == null,
                                 label = { Text(stringResource(R.string.label_latitude)) },
                                 placeholder = { Text("37.6213") },
                                 singleLine = true,
@@ -765,14 +780,8 @@ fun ControlPanelScreen(
                             )
                             OutlinedTextField(
                                 value = lonInput,
-                                onValueChange = { value ->
-                                    lonInput = value
-                                    val parsedLon = value.trim().toDoubleOrNull()
-                                    val parsedLat = latInput.trim().toDoubleOrNull() ?: cfg.centerLat
-                                    if (parsedLon != null && parsedLon in -180.0..180.0) {
-                                        onSetPreciseLocation(parsedLat, parsedLon, false)
-                                    }
-                                },
+                                onValueChange = { lonInput = it },
+                                isError = longitude == null,
                                 label = { Text(stringResource(R.string.label_longitude)) },
                                 placeholder = { Text("-122.3790") },
                                 singleLine = true,
@@ -786,6 +795,19 @@ fun ControlPanelScreen(
                                     .weight(1f)
                                     .testTag("longitude_input")
                             )
+                        }
+
+                        if (latitude == null || longitude == null) {
+                            Text("Latitude must be between -90 and 90, longitude between -180 and 180.",
+                                color = EmergencyCoral, style = MaterialTheme.typography.bodySmall)
+                        } else if (abs(latitude - cfg.centerLat) > 0.00005 || abs(longitude - cfg.centerLon) > 0.00005) {
+                            Button(
+                                onClick = {
+                                    focus.clearFocus()
+                                    onSetPreciseLocation(latitude, longitude, false)
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("apply_coordinates")
+                            ) { Text("Apply coordinates") }
                         }
 
                         Button(
@@ -2072,7 +2094,7 @@ fun ControlPanelScreen(
                         }
 
                         OutlinedButton(
-                            onClick = onResetConfig,
+                            onClick = { confirmReset = true },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
@@ -2138,6 +2160,8 @@ fun ControlPanelScreen(
     }
 
     if (showAddUrlDialog) {
+        val address = PiControlClient.validatedAddress(customUrlInput)
+        val canSave = address != null && !PiControlClient.isExcludedUrl(address)
         AlertDialog(
             onDismissRequest = { showAddUrlDialog = false },
             title = {
@@ -2156,6 +2180,11 @@ fun ControlPanelScreen(
                     )
                     OutlinedTextField(
                         value = customUrlInput,
+                        isError = !canSave && customUrlInput != "http://",
+                        supportingText = {
+                            if (!canSave) Text(if (address == null) "Enter a host and optional port, e.g. skylight.local:3000."
+                                else "This address cannot be saved. Check the host and port.")
+                        },
                         onValueChange = { customUrlInput = it },
                         placeholder = { Text(stringResource(R.string.dialog_add_url_hint)) },
                         singleLine = true,
@@ -2173,21 +2202,14 @@ fun ControlPanelScreen(
             },
             confirmButton = {
                 Button(
+                    enabled = canSave,
                     onClick = {
-                        val trimmed = customUrlInput.trim().removeSuffix("/")
-                        if (trimmed.isNotBlank() && !PiControlClient.isExcludedUrl(trimmed)) {
-                            val finalUrl = if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
-                                "http://$trimmed"
-                            } else {
-                                trimmed
-                            }
-                            if (!PiControlClient.isExcludedUrl(finalUrl)) {
-                                onAddSavedUrl(finalUrl)
-                                onSetPiUrl(finalUrl)
-                                onSyncWithPi()
-                            }
+                        if (address != null && canSave) {
+                            onAddSavedUrl(address)
+                            onSetPiUrl(address)
+                            onSyncWithPi()
+                            showAddUrlDialog = false
                         }
-                        showAddUrlDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = TelemetryCyan,
