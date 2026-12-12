@@ -20,8 +20,8 @@ android {
         applicationId = "com.aistudio.skylight.rpkxqm"
         minSdk = 24
         targetSdk = 36
-        versionCode = 19
-        versionName = "15.2"
+        versionCode = 20
+        versionName = "16.0"
     }
 
     signingConfigs {

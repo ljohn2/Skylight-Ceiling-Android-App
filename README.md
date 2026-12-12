@@ -1,53 +1,59 @@
 # Skylight Android remote control and ADS-B radar preview
 
-Native Android remote control app for a [Skylight](https://github.com/cpaczek/skylight) Raspberry Pi ceiling projector (`skylight-server`), built with Kotlin and Jetpack Compose (Material 3) with no `WebView`.
+Control your [Skylight](https://github.com/cpaczek/skylight) Raspberry Pi ceiling projector from an Android phone. Adjust the brightness, save a projection as a scene, or tap a plane on the radar to see where it's going.
 
-> This is an independent third-party Android app maintained by `ljohn2`. It is not affiliated with, endorsed by, or maintained by Cameron Paczek (`cpaczek/skylight`) or `skylightceiling.com`. It works with both the original `cpaczek/skylight` server and my [`ljohn2/skylight`](https://github.com/ljohn2/skylight) fork, automatically showing or hiding server-specific controls based on what the connected Pi reports.
+[Download the latest signed APK](https://github.com/ljohn2/Skylight-Ceiling-Android-App/releases/latest/download/app-release.apk) · [Release notes](https://github.com/ljohn2/Skylight-Ceiling-Android-App/releases/latest)
 
-## Screenshots
-
-| Control panel | Live preview | Local radio debug | Online feed debug |
-| :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/control-panel.png" alt="Skylight Android Control panel connected to skylight.local" width="210"> | <img src="docs/screenshots/live-preview.png" alt="Skylight Android Live Preview showing aircraft, runways, stars, and planets" width="210"> | <img src="docs/screenshots/radio-debug-local.png" alt="Skylight Android Local Radio Debug screen" width="210"> | <img src="docs/screenshots/radio-debug-online.png" alt="Skylight Android Online Feed Debug screen" width="210"> |
+I maintain this independent Android app as `ljohn2`. Cameron Paczek and `skylightceiling.com` have no affiliation with it and don't endorse or maintain it. The app works with both [Cameron Paczek's original server](https://github.com/cpaczek/skylight) and [my fork](https://github.com/ljohn2/skylight).
 
 ## Install
 
-Download the latest signed APK from [Releases](https://github.com/ljohn2/Skylight-Ceiling-Android-App/releases/latest) (requires Android 7.0 / API 24 or newer). Connect your phone to the same Wi-Fi network as your Raspberry Pi, open the app, and tap Scan Wi-Fi or enter your Pi's address (such as `http://skylight.local:3000`).
+1. Open `app-release.apk` on a phone running Android 7.0 (API 24) or newer.
+2. Connect your phone to the same Wi-Fi network as the Pi running `skylight-server`.
+3. Open **Settings** in Skylight and expand **Connection**. Tap **Scan Wi-Fi** or enter your Pi's address, such as `http://skylight.local:3000`.
 
-## What the app does
+## Home and Sky
 
-The app replaces the Pi's `/control` web page with a native Android control panel, a live radar preview, and a radio/API debug screen over your local network (default `http://skylight.local:3000`).
+| Home | Sky |
+| :---: | :---: |
+| [<img src="docs/screenshots/home.png" width="300" alt="Skylight Home with the San Francisco Bay sky, brightness at 80% and Flat Map selected">](docs/screenshots/home.png) | [<img src="docs/screenshots/sky.png" width="300" alt="Sky radar with six aircraft, stars and a 25-mile range">](docs/screenshots/sky.png) |
 
-### Control panel
+Home shows the sky for your chosen location, the active feed and the aircraft count. Pick Flat Map for distances or Sky Dome for the view overhead. Tap Ambient, Telemetry or Focus to change the theme.
 
-- Raspberry Pi connection: live status pill showing connection state, active ADS-B source, aircraft count, and server messages. Includes saved host presets, a URL dropdown picker, Wi-Fi LAN scanning to find your Pi, one-tap sync, and a sticky section bar at the top.
-- Server-aware controls: inspects `/api/config` on connect and only displays options supported by that Pi. For example, upstream's daily usage-ping toggle appears when connected to `cpaczek/skylight`, and the 13 extra text, ring, sky, and runway sizing sliders appear when connected to `ljohn2/skylight`. Settings are sent as sparse diffs so unsupported keys are not overwritten.
-- Location and runways: search cities, airport codes, or `lat,lon` coordinates via `/api/geocode` (with a built-in catalog and Nominatim fallback), enter manual latitude, longitude, and radius (`mi` or `km`), pull coordinates from your phone's GPS (`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`), or center on live traffic from `/api/aircraft`. Includes saved location profiles and runway overlay import by IATA/ICAO code via `/api/airport` (with quick chips for `SFO`, `LAX`, `JFK`, `LHR`, and `HND`).
-- ADS-B source: switch between local radio (`dump1090`) and public API (`/api/source`). Supports local `file://` paths (such as `file:///run/dump1090-fa/aircraft.json`), HTTP decoder presets (`dump1090`, Pi localhost, `tar1090`/`readsb`, SkyAware), and public aggregator presets (`adsb.fi`, `adsb.lol`, `airplanes.live`, `adsb.one`).
-- Calibration and projection: switch between flat Map mode and look-up Sky Dome mode, adjust field rotation (0 to 360 degrees with 0/90/180/270 presets), align rotation with your phone's compass, rotate labels, mirror horizontally or vertically, and toggle the calibration HUD.
-- Visuals, palette, and sizing: pick a theme (`Ambient`, `Telemetry`, `Focus`), edit custom colors, adjust brightness, aircraft glyph size (6 to 40 px), comet trail length (0 to 120 s), altitude color-coding, and (on `ljohn2/skylight`) granular label, overlay, star, planet, constellation, and runway sizes.
-- Labels, units, and routes: set label density (`All`, `Nearest N`, `Nearest Only`), primary title (`Flight Callsign` or `Airline Name`), destination format (`City Name` or `IATA Code`), individual label fields (`Name`, `Type`, `Altitude`, `Speed`, `Vert. Rate`, `Departing / Arriving`, `Registration`), destination great-circle arcs, destination local time and distance, and independent units for speed (`kt`, `mph`, `km/h`), altitude (`ft`, `m`), and distance (`mi`, `km`).
-- Filtering and motion: minimum and maximum altitude sliders, hide aircraft on ground, 60 fps interpolation, smoothing, max extrapolation, stale target timeout, and frame rate cap (`Uncapped`, `30 FPS`, `60 FPS`).
-- Overlays and sky layer: range rings, compass ticks, emergency squawk alerts (`7500`, `7600`, `7700`), Planetarium mode (sky only), bright stars (with magnitude and label sliders plus individual toggles for Orion, Big Dipper, Cassiopeia, Summer Triangle, and Winter Triangle), sun, moon phase, naked-eye planets, satellites and ISS, upcoming sky events, and a +/-12 hour sky clock scrubber.
-- System: reset the Pi back to default config via `/api/config/reset` (plus the upstream anonymous daily ping toggle when connected to a server that has it).
+To keep a combination you like, tap **+ Save scene** and give it a name. A scene saves the theme, brightness and projection mode on your phone. Tap its name to restore all three.
 
-### Live preview tab
+Tap **Open sky** to see the radar. Pinch to zoom, double-tap to reset the range, or tap an aircraft to open its flight details. You can pause updates or switch to full screen. Aircraft labels get priority when the sky gets crowded.
 
-- Interactive radar and sky dome synced with your Control Panel filters, units, rotation, mirroring, range rings, compass ticks, and runway overlays. Out-of-range aircraft are filtered out cleanly in Map mode instead of piling up on the outer rim.
-- Two-pass drawing renders all aircraft glyphs first and labels second (selected and nearest aircraft first), flipping labels inward near the edge, clamping them inside the circular mask, and avoiding label overlap.
-- Quick tray right on the preview screen for adjusting aircraft glyph size (plus aircraft label and detail sizes when connected to `ljohn2/skylight`) and toggling sky layers.
-- Built-in sky layer calculated for your observer coordinates and sky clock offset: J2000 bright stars, constellation lines, sun, moon phase, Mercury, Venus, Mars, Jupiter, ringed Saturn, and live satellites (ISS and bright visual passes via CelesTrak GP JSON with WhereTheISS fallback). Large ceiling-projector size multipliers are scaled down on the phone canvas so stars and planets stay proportional.
-- Bottom thumb-zone controls for pause/resume, range readout, zoom in/out, and recentering, plus tap-to-inspect cards for aircraft, planets, and satellites.
+**Display settings** lets you switch feeds, mirror the view, resize aircraft icons and toggle overlays. The preview uses your projector's filters, units and rotation. In Flat Map, aircraft outside the selected range stay off the radar.
 
-### Radio and API debug tab
+## Aircraft and Settings
 
-- Separate Local Radio (`dump1090`/`readsb`) and Public API modes with a collapsible endpoint bar and preset descriptions.
-- Local Radio mode queries `aircraft.json` directly with no web fallback, reporting message count, total aircraft, aircraft with GPS positions, average RSSI, searchable aircraft cards, and raw JSON copy/view.
-- Public API mode syncs its endpoint automatically with your active aggregator preset, observer coordinates, and radius from the Control tab.
+| Aircraft | Settings |
+| :---: | :---: |
+| [<img src="docs/screenshots/aircraft.png" width="300" alt="Local Radio aircraft list with callsigns, altitude, speed and track">](docs/screenshots/aircraft.png) | [<img src="docs/screenshots/settings.png" width="300" alt="Connection, location, flight data and projector calibration controls">](docs/screenshots/settings.png) |
+
+The screenshots use simulated flights and a test receiver on an Android emulator. Use your own Pi's address when you connect.
+
+Search **Aircraft** by callsign, hex code or squawk. Turn on **GPS Only** to see just the aircraft with positions. Open **Diagnostics** for message counts, GPS coverage, average signal strength and formatted JSON. **Copy JSON** copies the original response.
+
+Local Radio reads `aircraft.json` directly. Online Feed uses your selected provider, location and radius. The app supports `dump1090`, `tar1090`, `readsb` and SkyAware, plus public feeds from `adsb.fi`, `adsb.lol`, `airplanes.live` and `adsb.one`. Compatible servers can read a local file such as `file:///run/dump1090-fa/aircraft.json`.
+
+### Projector settings
+
+Use **Go to section** to jump to a group of controls. The app checks `/api/config` and sends only the settings you change. The original server can expose its anonymous daily usage toggle. My fork adds 13 sizing controls for labels, rings, sky objects and runways.
+
+- Save Pi addresses and location profiles. Find a city or airport, enter coordinates, use your phone's GPS or center the map on nearby traffic. Import runways by IATA or ICAO code.
+- Rotate the projection by hand or use your phone's compass. Mirror either axis, rotate labels or turn on the calibration overlay.
+- Edit the color palette, size aircraft icons from 6 to 40 px and set trails up to 120 seconds long. Choose which flights get labels and whether to show callsigns, airline names, routes, destination times or distances.
+- Choose speed, altitude and distance units independently. Filter by altitude, hide grounded aircraft and adjust motion smoothing, extrapolation, stale target timeout and frame rate.
+- Show range rings, compass ticks and emergency squawk alerts. Planetarium mode hides aircraft. You can display stars, constellation lines, the sun, moon phase, planets and satellites including the ISS. Move the sky clock up to 12 hours forward or back.
+- Reset the Pi's configuration to its defaults under System.
+
+The Android app uses Kotlin and Jetpack Compose (Material 3). It talks to the Pi over your local network without a WebView.
 
 ## Project structure
 
-- `app/src/main/java/com/example/skylight/MainActivity.kt`: app entry point, bottom navigation (`ControlPanelScreen`, `LiveRadarScreen`, `RadioDebugScreen`), and runtime location/LAN permission handling.
+- `app/src/main/java/com/example/skylight/MainActivity.kt`: app entry point, bottom navigation (`NightHome`, `LiveRadarScreen`, `RadioDebugScreen`, `ControlPanelScreen`), and runtime location/LAN permission handling.
 - `app/src/main/java/com/example/skylight/model/SkylightModels.kt`: `SkylightConfig` data model, URL preset catalogs, airport and constellation catalogs, and wire-format enums matching `skylight-server`.
 - `app/src/main/java/com/example/skylight/model/RadioDebugModels.kt`: `RadioAircraft` and `RadioDebugSnapshot` telemetry models.
 - `app/src/main/java/com/example/skylight/data/PiControlClient.kt`: HTTP client for `/api/config`, `/api/config/reset`, `/api/status`, `/api/source`, `/api/aircraft`, `/api/geocode`, and `/api/airport`.
@@ -62,8 +68,8 @@ The app replaces the Pi's `/control` web page with a native Android control pane
 - `app/src/main/java/com/example/skylight/ui/components/UrlPickerField.kt`: grouped URL dropdown picker with descriptions and quick-select preset chips.
 - `app/src/main/java/com/example/skylight/ui/components/PaletteEditor.kt`: theme color swatch editor for display palettes.
 - `app/src/main/java/com/example/skylight/ui/screens/ControlPanelScreen.kt`: Jetpack Compose control interface with quick-jump bar, LAN scan, and GPS location button.
-- `app/src/main/java/com/example/skylight/ui/screens/LiveRadarScreen.kt`: interactive radar and sky dome preview with two-pass label layout, quick sizing tray, thumb dock, and tap-to-inspect cards.
-- `app/src/main/java/com/example/skylight/ui/screens/RadioDebugScreen.kt`: dual-mode Local Radio and Public API diagnostic screen.
+- `app/src/main/java/com/example/skylight/ui/screens/LiveRadarScreen.kt`: interactive radar and sky dome preview with two-pass label layout, display settings, range controls, and aircraft details.
+- `app/src/main/java/com/example/skylight/ui/screens/RadioDebugScreen.kt`: aircraft search and diagnostics for Local Radio and Online Feed.
 
 ## Issues and attribution
 
