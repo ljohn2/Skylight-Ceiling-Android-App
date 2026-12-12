@@ -42,7 +42,7 @@ Local Radio reads `aircraft.json` directly. Online Feed uses your selected provi
 
 Use **Go to section** to jump to a group of controls. The app checks `/api/config` and sends only the settings you change. The original server can expose its anonymous daily usage toggle. My fork adds 13 sizing controls for labels, rings, sky objects and runways.
 
-- Save Pi addresses and location profiles. Find a city or airport, enter coordinates, use your phone's GPS or center the map on nearby traffic. Import runways by IATA or ICAO code.
+- Save Pi addresses and location profiles. Find a city or airport, enter coordinates, use your phone's GPS or center the map on nearby traffic. When you enter coordinates by hand, tap **Apply coordinates** to send both values together. Import runways by IATA or ICAO code.
 - Rotate the projection by hand or use your phone's compass. Mirror either axis, rotate labels or turn on the calibration overlay.
 - Edit the color palette, size aircraft icons from 6 to 40 px and set trails up to 120 seconds long. Choose which flights get labels and whether to show callsigns, airline names, routes, destination times or distances.
 - Choose speed, altitude and distance units independently. Filter by altitude, hide grounded aircraft and adjust motion smoothing, extrapolation, stale target timeout and frame rate.
