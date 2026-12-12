@@ -19,21 +19,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 // Night-Sky Observatory Palette — high contrast in dark rooms & daylight
-val ObsidianBlack = Color(0xFF060913)
-val DeepSpaceSurface = Color(0xFF0F172A)
+val ObsidianBlack = Color(0xFF070B14)
+val DeepSpaceSurface = Color(0xFF101827)
 val ElevatedCockpitSurface = Color(0xFF18233C)
-val LuminousIce = Color(0xFFF1F5FF)
-val MutedSlate = Color(0xFFA9B9D1)
+val LuminousIce = Color(0xFFF1F5FA)
+val MutedSlate = Color(0xFF94A3B8)
 val GridLineBlue = Color(0xFF2B3B5C)
-val TelemetryCyan = Color(0xFF38BDF8)
+val TelemetryCyan = Color(0xFF52C7FA)
 val NebulaViolet = Color(0xFFA78BFA)
 val AltitudeAmber = Color(0xFFFF8A3D)
-val AltitudeGold = Color(0xFFFBBF24)
+val AltitudeGold = Color(0xFFFFD18A)
 val AltitudeTeal = Color(0xFF5EEAD4)
-val AltitudeSkyBlue = Color(0xFF6EB2FF)
+val AltitudeSkyBlue = Color(0xFF80D8FF)
 val AltitudePeriwinkle = Color(0xFF9696FF)
 val EmergencyCoral = Color(0xFFFF6459)
-val EmeraldStatus = Color(0xFF34D399)
+val EmeraldStatus = Color(0xFF4ADEA1)
 
 private val SkylightDarkColorScheme = darkColorScheme(
     primary = TelemetryCyan,

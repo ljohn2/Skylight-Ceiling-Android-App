@@ -216,8 +216,8 @@ fun RadioDebugScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SkylightScreenHeader(
-                title = "Radio debug",
-                subtitle = if (isRadioDump) "Local receiver diagnostics" else "Online flight feed diagnostics",
+                title = "Aircraft",
+                subtitle = if (isRadioDump) "Local receiver" else "Online flight feed",
                 status = when {
                     isLoading -> "Fetching"
                     currentError != null -> "Offline"
@@ -578,37 +578,6 @@ fun RadioDebugScreen(
                     }
                 }
 
-                // Radio Stats Pill Row (crisp labels that fit 360dp without clipping)
-                item(key = "stats_row") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        RadioStatPill(
-                            label = "Messages",
-                            value = snapshot?.totalMessages?.toString() ?: "—",
-                            modifier = Modifier.weight(1f)
-                        )
-                        RadioStatPill(
-                            label = "Aircraft",
-                            value = snapshot?.totalCount?.toString() ?: "0",
-                            modifier = Modifier.weight(1f)
-                        )
-                        RadioStatPill(
-                            label = "GPS",
-                            value = snapshot?.positionedCount?.toString() ?: "0",
-                            modifier = Modifier.weight(1f)
-                        )
-                        RadioStatPill(
-                            label = "RSSI",
-                            value = snapshot?.averageRssi?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
                 // Tab Selector: Aircraft Telemetry vs Raw JSON
                 item(key = "tab_row") {
                     SecondaryTabRow(
@@ -770,6 +739,37 @@ fun RadioDebugScreen(
                         }
                     }
                 } else {
+                    // Radio Stats Pill Row (crisp labels that fit 360dp without clipping)
+                    item(key = "stats_row") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            RadioStatPill(
+                                label = "Messages",
+                                value = snapshot?.totalMessages?.toString() ?: "—",
+                                modifier = Modifier.weight(1f)
+                            )
+                            RadioStatPill(
+                                label = "Aircraft",
+                                value = snapshot?.totalCount?.toString() ?: "0",
+                                modifier = Modifier.weight(1f)
+                            )
+                            RadioStatPill(
+                                label = "GPS",
+                                value = snapshot?.positionedCount?.toString() ?: "0",
+                                modifier = Modifier.weight(1f)
+                            )
+                            RadioStatPill(
+                                label = "RSSI (dB)",
+                                value = snapshot?.averageRssi?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
                     // Raw JSON Inspector Toolbar
                     item(key = "json_toolbar") {
                         Row(

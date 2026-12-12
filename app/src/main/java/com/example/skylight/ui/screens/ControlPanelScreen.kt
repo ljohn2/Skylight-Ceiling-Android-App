@@ -132,7 +132,6 @@ import com.example.skylight.ui.theme.MutedSlate
 import com.example.skylight.ui.theme.ObsidianBlack
 import com.example.skylight.ui.theme.TelemetryCyan
 import com.example.skylight.ui.theme.skylightFilterChipColors
-import com.example.skylight.ui.theme.skylightSliderColors
 import com.example.skylight.ui.theme.skylightSwitchColors
 import com.example.skylight.ui.theme.skylightTextFieldColors
 import com.example.skylight.util.CompassAlignHelper
@@ -156,7 +155,7 @@ private val CONTROL_SECTIONS = listOf(
     "System"
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun ControlPanelScreen(
     uiState: SkylightControlUiState,
@@ -184,22 +183,13 @@ fun ControlPanelScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    val hasOverview = uiState.piConnected
-    val sections = if (hasOverview) listOf("Overview") + CONTROL_SECTIONS else CONTROL_SECTIONS
+    val sections = CONTROL_SECTIONS
     val activeSectionIndex = listState.firstVisibleItemIndex.coerceIn(sections.indices)
     var sectionPickerOpen by remember { mutableStateOf(false) }
     var connectionExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var locationExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var sourceExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    var showInitialOverview by rememberSaveable { mutableStateOf(true) }
-    LaunchedEffect(hasOverview) {
-        if (hasOverview && showInitialOverview) {
-            showInitialOverview = false
-            if (listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) {
-                listState.scrollToItem(0)
-            }
-        }
-    }
+
 
     var locationInput by remember { mutableStateOf("") }
     var latInput by remember {
@@ -326,7 +316,7 @@ fun ControlPanelScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 SkylightScreenHeader(
-                    title = "Projector",
+                    title = "Settings",
                     subtitle = if (uiState.piConnected) {
                         "Connected · ${uiState.status.source.label}"
                     } else {
@@ -363,8 +353,7 @@ fun ControlPanelScreen(
                                     coroutineScope.launch { listState.animateScrollToItem(index) }
                                 },
                                 modifier = Modifier.testTag(
-                                    if (section == "Overview") "jump_section_overview"
-                                    else "jump_section_${CONTROL_SECTIONS.indexOf(section)}",
+                                    "jump_section_$index",
                                 ),
                             )
                         }
@@ -383,24 +372,6 @@ fun ControlPanelScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                if (hasOverview) {
-                    item(key = "projector_overview") {
-                        ControlSectionCard(
-                            title = cfg.locationName.ifBlank { "Projection" },
-                            subtitle = "${cfg.projectionMode.label} · ${cfg.theme.label} theme",
-                        ) {
-                            LabeledSlider(
-                                label = "Projection brightness",
-                                valueText = "${(cfg.brightness * 100).roundToInt()}%",
-                                value = cfg.brightness,
-                                onValueChange = { value -> onUpdateConfig { it.copy(brightness = value) } },
-                                valueRange = 0.1f..1f,
-                                tag = "overview_brightness_slider",
-                            )
-                        }
-                    }
-                }
-
                 // 0. Raspberry Pi Server URL & Connection Card
                 item(key = "section_pi_url") {
                     ControlSectionCard(
@@ -2071,7 +2042,8 @@ fun ControlPanelScreen(
                             value = cfg.skyTimeOffsetMin.toFloat().coerceIn(-720f, 720f),
                             onValueChange = { v -> onUpdateConfig { it.copy(skyTimeOffsetMin = v.roundToInt()) } },
                             valueRange = -720f..720f,
-                            colors = skylightSliderColors(),
+                            thumb = { NightThumb() },
+                            track = { NightTrack(it) },
                             modifier = Modifier
                                 .padding(vertical = 4.dp)
                                 .testTag("sky_clock_slider")
@@ -2292,6 +2264,7 @@ private fun ControlSectionCard(
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun LabeledSlider(
     label: String,
@@ -2337,7 +2310,8 @@ private fun LabeledSlider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = onValueChange,
             valueRange = valueRange,
-            colors = skylightSliderColors(),
+            thumb = { NightThumb() },
+            track = { NightTrack(it) },
             modifier = Modifier.testTag(tag)
         )
     }

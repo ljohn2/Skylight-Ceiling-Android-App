@@ -120,7 +120,6 @@ import com.example.skylight.ui.theme.MutedSlate
 import com.example.skylight.ui.theme.ObsidianBlack
 import com.example.skylight.ui.theme.TelemetryCyan
 import com.example.skylight.ui.theme.skylightFilterChipColors
-import com.example.skylight.ui.theme.skylightSliderColors
 import com.example.skylight.util.RadarProjection
 import com.example.skylight.util.SkyAstronomyEngine
 import com.example.skylight.util.SkyBodyKind
@@ -311,6 +310,15 @@ fun LiveRadarScreen(
 ) {
     val isFullScreen = uiState.isRadarFullScreen
 
+    var interaction by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var showExit by remember { mutableStateOf(true) }
+    LaunchedEffect(isFullScreen, interaction) {
+        showExit = true
+        if (isFullScreen) {
+            delay(4000)
+            showExit = false
+        }
+    }
     BackHandler {
         if (isFullScreen) {
             onToggleFullScreen()
@@ -512,6 +520,14 @@ fun LiveRadarScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .pointerInput(isFullScreen) {
+                if (isFullScreen) awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Press) interaction++
+                    }
+                }
+            }
             .background(if (isFullScreen) resolvedPalette.bg else ObsidianBlack),
         contentAlignment = Alignment.TopCenter
     ) {
@@ -519,7 +535,7 @@ fun LiveRadarScreen(
             modifier = Modifier
                 .then(if (isFullScreen) Modifier.fillMaxSize() else Modifier.widthIn(max = 760.dp).fillMaxSize())
                 .padding(
-                    horizontal = if (isFullScreen) 4.dp else 16.dp,
+                    horizontal = 4.dp,
                     vertical = if (isFullScreen) 4.dp else 12.dp
                 ),
             verticalArrangement = Arrangement.spacedBy(if (isFullScreen) 6.dp else 10.dp)
@@ -527,7 +543,8 @@ fun LiveRadarScreen(
             if (!isFullScreen) {
             val airportLabel = if (cfg.airport.icao.isNotBlank()) " · ${cfg.airport.icao}" else ""
             SkylightScreenHeader(
-                title = "Live preview",
+                modifier = Modifier.padding(horizontal = 12.dp),
+                title = "Sky",
                 subtitle = "${cfg.locationName}$airportLabel",
                 status = when {
                     uiState.radarError != null -> "Offline"
@@ -542,38 +559,9 @@ fun LiveRadarScreen(
                 },
             )
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RadarQuickAction(
-                        label = "Display settings",
-                        onClick = { showDisplayTray = !showDisplayTray },
-                        active = showDisplayTray,
-                        modifier = Modifier.weight(1f).testTag("radar_display_tray_toggle"),
-                    )
-                    RadarQuickAction(
-                        label = "Full screen",
-                        onClick = onToggleFullScreen,
-                        modifier = Modifier.weight(1f).testTag("radar_fullscreen_toggle_button"),
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val mirrorLabel = when {
-                        mirrorX && mirrorY -> "Mirror: horizontal + vertical"
-                        mirrorX -> "Mirror: look-up"
-                        mirrorY -> "Mirror: vertical"
-                        else -> "Mirror: off"
-                    }
-                    RadarQuickAction(
-                        label = mirrorLabel,
-                        onClick = onToggleMirror,
-                        modifier = Modifier.weight(1f).testTag("radar_mirror_toggle_button"),
-                    )
-                    RadarQuickAction(
-                        label = "Feed: ${uiState.status.source.label}",
-                        onClick = onToggleFeedSource,
-                        modifier = Modifier.weight(1f).testTag("radar_feed_source_button"),
-                    )
-                }
+            Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                RadarQuickAction("Display settings", { showDisplayTray = true }, modifier = Modifier.weight(1f).testTag("radar_display_tray_toggle"))
+                RadarQuickAction("Full screen", onToggleFullScreen, modifier = Modifier.weight(1f).testTag("radar_fullscreen_toggle_button"))
             }
 
             if (showDisplayTray) {
@@ -599,6 +587,25 @@ fun LiveRadarScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(onClick = { showDisplayTray = false }) { Text("Done") }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val mirrorLabel = when {
+                            mirrorX && mirrorY -> "Mirror: horizontal + vertical"
+                            mirrorX -> "Mirror: look-up"
+                            mirrorY -> "Mirror: vertical"
+                            else -> "Mirror: off"
+                        }
+                        RadarQuickAction(
+                            label = mirrorLabel,
+                            onClick = onToggleMirror,
+                            modifier = Modifier.weight(1f).testTag("radar_mirror_toggle_button"),
+                        )
+                        RadarQuickAction(
+                            label = "Feed: ${uiState.status.source.label}",
+                            onClick = onToggleFeedSource,
+                            modifier = Modifier.weight(1f).testTag("radar_feed_source_button"),
+                        )
                         }
 
                         Row(
@@ -630,7 +637,8 @@ fun LiveRadarScreen(
                             value = cfg.glyphSizePx.toFloat().coerceIn(6f, 40f),
                             onValueChange = { px -> onUpdateConfig { it.copy(glyphSizePx = px.roundToInt()) } },
                             valueRange = 6f..40f,
-                            colors = skylightSliderColors(),
+                            thumb = { NightThumb() },
+                            track = { NightTrack(it) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("radar_glyph_size_slider")
@@ -686,7 +694,8 @@ fun LiveRadarScreen(
                                     onUpdateConfig { it.copy(aircraftLabelTitlePx = px.roundToInt()) }
                                 },
                                 valueRange = 8f..32f,
-                                colors = skylightSliderColors(),
+                                thumb = { NightThumb() },
+                                track = { NightTrack(it) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("radar_aircraft_title_size_slider")
@@ -724,7 +733,8 @@ fun LiveRadarScreen(
                                     onUpdateConfig { it.copy(aircraftLabelSubPx = px.roundToInt()) }
                                 },
                                 valueRange = 7f..28f,
-                                colors = skylightSliderColors(),
+                                thumb = { NightThumb() },
+                                track = { NightTrack(it) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("radar_aircraft_sub_size_slider")
@@ -894,9 +904,10 @@ fun LiveRadarScreen(
                                 rotationDeg,
                                 mirrorX,
                                 mirrorY,
-                                cfg.projectionMode
+                                cfg.projectionMode,
+                                cfg.radiusMiles
                             ) {
-                                detectTapGestures { tapOffset ->
+                                detectTapGestures(onDoubleTap = { onResetZoom(cfg.radiusMiles) }) { tapOffset ->
                                     val threshold = 42f * this.density
                                     var closestAc: ProjectedTarget? = null
                                     var minAcDist = Float.MAX_VALUE
@@ -945,6 +956,28 @@ fun LiveRadarScreen(
                             center = canvasCenter
                         )
 
+                        if (!isFullScreen && radarRadius > 0f) {
+                            drawCircle(
+                                brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                                    listOf(TelemetryCyan.copy(alpha = .09f), TelemetryCyan.copy(alpha = .025f)),
+                                    canvasCenter, radarRadius
+                                ),
+                                radius = radarRadius, center = canvasCenter
+                            )
+                            if (cfg.compass) {
+                                repeat(72) { index ->
+                                    val angle = index * Math.PI / 36
+                                    val direction = Offset(kotlin.math.cos(angle).toFloat(), kotlin.math.sin(angle).toFloat())
+                                    val major = index % 6 == 0
+                                    drawLine(
+                                        TelemetryCyan.copy(alpha = if (major) .65f else .25f),
+                                        canvasCenter + direction * (radarRadius - (if (major) 5.dp else 2.dp).toPx()),
+                                        canvasCenter + direction * radarRadius,
+                                        strokeWidth = 1.dp.toPx()
+                                    )
+                                }
+                            }
+                        }
                         drawRadarGrid(
                             center = canvasCenter,
                             radius = radarRadius,
@@ -999,8 +1032,6 @@ fun LiveRadarScreen(
                         if (cfg.showStars) {
                             drawConstellationsAndStars(
                                 skySnapshot = skySnapshot,
-                                starLabelMagLimit = cfg.starLabelMagLimit.toDouble(),
-                                glyphScale = 1f,
                                 starSizeScale = starSizeScale,
                                 constellationLineWidth = constellationLineWeight,
                                 canvasCenter = canvasCenter,
@@ -1008,7 +1039,6 @@ fun LiveRadarScreen(
                                 rotationDeg = rotationDeg,
                                 mirrorX = mirrorX,
                                 mirrorY = mirrorY,
-                                paints = radarPaints,
                                 projectedStars = targetHolder.projectedStars
                             )
                         }
@@ -1264,6 +1294,12 @@ fun LiveRadarScreen(
                             paints = radarPaints,
                         )
 
+                        if (cfg.showStars) {
+                            drawStarNames(skySnapshot, cfg.starLabelMagLimit.toDouble(),
+                                targetHolder.projectedStars, radarPaints.starLabelPaint,
+                                canvasCenter, radarRadius, placedRects)
+                        }
+
                         // 6. Center Home Location Marker
                         drawCircle(
                             color = TelemetryCyan.copy(alpha = 0.25f),
@@ -1302,13 +1338,17 @@ fun LiveRadarScreen(
                     }
 
                     // Floating Exit Full-Screen Pill in Standalone Display Mode
-                    if (isFullScreen) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isFullScreen && showExit,
+                        modifier = Modifier.align(Alignment.TopEnd),
+                        enter = androidx.compose.animation.fadeIn(),
+                        exit = androidx.compose.animation.fadeOut()
+                    ) {
                         Surface(
                             onClick = onToggleFullScreen,
                             shape = RoundedCornerShape(20.dp),
                             color = DeepSpaceSurface.copy(alpha = 0.72f),
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
                                 .padding(10.dp)
                                 .border(1.dp, TelemetryCyan.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
                                 .testTag("radar_exit_fullscreen_button")
@@ -1341,10 +1381,11 @@ fun LiveRadarScreen(
             if (!isFullScreen) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = DeepSpaceSurface,
+                color = DeepSpaceSurface.copy(alpha = .86f),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, GridLineBlue, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 10.dp)
+                    .border(1.dp, GridLineBlue.copy(alpha = .65f), RoundedCornerShape(16.dp))
             ) {
                 Row(
                     modifier = Modifier
@@ -1465,176 +1506,184 @@ fun LiveRadarScreen(
                     )
                 } else null
 
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (ac.isEmergency && cfg.highlightEmergency) {
-                            EmergencyCoral.copy(alpha = 0.15f)
-                        } else {
-                            DeepSpaceSurface
-                        }
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(
-                            1.dp,
-                            if (ac.isEmergency && cfg.highlightEmergency) EmergencyCoral else TelemetryCyan.copy(alpha = 0.5f),
-                            RoundedCornerShape(12.dp)
-                        )
-                        .testTag("radar_flight_card")
+                ModalBottomSheet(
+                    onDismissRequest = { onSelectAircraft(null) },
+                    containerColor = DeepSpaceSurface,
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = ac.displayCallsign,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = if (ac.isEmergency && cfg.highlightEmergency) EmergencyCoral else LuminousIce
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (ac.isEmergency && cfg.highlightEmergency) {
+                                    EmergencyCoral.copy(alpha = 0.15f)
+                                } else {
+                                    DeepSpaceSurface
+                                }
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    1.dp,
+                                    if (ac.isEmergency && cfg.highlightEmergency) EmergencyCoral else TelemetryCyan.copy(alpha = 0.5f),
+                                    RoundedCornerShape(12.dp)
                                 )
-
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = ElevatedCockpitSurface,
-                                    modifier = Modifier.border(0.5.dp, GridLineBlue, RoundedCornerShape(4.dp))
+                                .testTag("radar_flight_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = ac.hex.uppercase(),
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp,
-                                        color = TelemetryCyan,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = ac.displayCallsign,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = if (ac.isEmergency && cfg.highlightEmergency) EmergencyCoral else LuminousIce
+                                        )
+
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = ElevatedCockpitSurface,
+                                            modifier = Modifier.border(0.5.dp, GridLineBlue, RoundedCornerShape(4.dp))
+                                        ) {
+                                            Text(
+                                                text = ac.hex.uppercase(),
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 11.sp,
+                                                color = TelemetryCyan,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+
+                                        if (ac.squawk != null) {
+                                            Text(
+                                                text = "SQ ${ac.squawk}",
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 11.sp,
+                                                color = if (ac.isEmergency && cfg.highlightEmergency) EmergencyCoral else AltitudeGold
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = { onSelectAircraft(null) },
+                                        modifier = Modifier
+                                            .testTag("radar_deselect_button")
+                                            .size(48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = stringResource(R.string.btn_close_inspection),
+                                            tint = MutedSlate,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
 
-                                if (ac.squawk != null) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val alt = ac.altBaro ?: ac.altGeom
                                     Text(
-                                        text = "SQ ${ac.squawk}",
+                                        text = RadarProjection.formatAltitude(alt, cfg.altitudeUnit),
                                         fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp,
-                                        color = if (ac.isEmergency && cfg.highlightEmergency) EmergencyCoral else AltitudeGold
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AltitudeSkyBlue
                                     )
+
+                                    ac.groundSpeedKt?.let { gs ->
+                                        Text(
+                                            text = RadarProjection.formatSpeed(gs, cfg.speedUnit),
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            color = AltitudeTeal
+                                        )
+                                    }
+
+                                    distNm?.let { d ->
+                                        Text(
+                                            text = "${RadarProjection.formatDistanceFromNm(d, distanceUnit)} out",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            color = AltitudeGold
+                                        )
+                                    }
+
+                                    ac.trackDeg?.let { trk ->
+                                        Text(
+                                            text = "HDG ${trk.roundToInt()}°",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            color = LuminousIce
+                                        )
+                                    }
+
+                                    ac.baroRateFpm?.let { vr ->
+                                        if (abs(vr) >= 100) {
+                                            val arrow = if (vr > 0) "↑" else "↓"
+                                            Text(
+                                                text = "$arrow${abs(vr)} fpm",
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 12.sp,
+                                                color = if (vr > 0) EmeraldStatus else AltitudeGold
+                                            )
+                                        }
+                                    }
                                 }
-                            }
 
-                            IconButton(
-                                onClick = { onSelectAircraft(null) },
-                                modifier = Modifier
-                                    .testTag("radar_deselect_button")
-                                    .size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = stringResource(R.string.btn_close_inspection),
-                                    tint = MutedSlate,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            val alt = ac.altBaro ?: ac.altGeom
-                            Text(
-                                text = RadarProjection.formatAltitude(alt, cfg.altitudeUnit),
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = AltitudeSkyBlue
-                            )
-
-                            ac.groundSpeedKt?.let { gs ->
-                                Text(
-                                    text = RadarProjection.formatSpeed(gs, cfg.speedUnit),
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    color = AltitudeTeal
-                                )
-                            }
-
-                            distNm?.let { d ->
-                                Text(
-                                    text = "${RadarProjection.formatDistanceFromNm(d, distanceUnit)} out",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    color = AltitudeGold
-                                )
-                            }
-
-                            ac.trackDeg?.let { trk ->
-                                Text(
-                                    text = "HDG ${trk.roundToInt()}°",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    color = LuminousIce
-                                )
-                            }
-
-                            ac.baroRateFpm?.let { vr ->
-                                if (abs(vr) >= 100) {
-                                    val arrow = if (vr > 0) "↑" else "↓"
-                                    Text(
-                                        text = "$arrow${abs(vr)} fpm",
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.sp,
-                                        color = if (vr > 0) EmeraldStatus else AltitudeGold
-                                    )
+                                // Enriched Pi Flight Details ("Window to Elsewhere": airline, aircraft type, route, destination local time)
+                                val routeStr = formatRouteLabel(ac, cfg.locationDisplay)
+                                val metaParts = buildList {
+                                    ac.airlineName?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    ac.aircraftType?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    ac.registration?.takeIf { it.isNotBlank() }?.let { add(it) }
                                 }
-                            }
-                        }
+                                if (routeStr != null || metaParts.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        if (metaParts.isNotEmpty()) {
+                                            Text(
+                                                text = metaParts.joinToString(" · "),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MutedSlate,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (routeStr != null) {
+                                            val destExtra = if (cfg.showRouteDetail) {
+                                                buildList {
+                                                    ac.destDistanceNm?.let { d ->
+                                                        add(RadarProjection.formatDistanceFromNm(d, distanceUnit))
+                                                    }
+                                                    ac.destLocalTime?.takeIf { it.isNotBlank() }?.let { t ->
+                                                        add("Local $t")
+                                                    }
+                                                }.joinToString(" · ").takeIf { it.isNotBlank() }
+                                            } else null
 
-                        // Enriched Pi Flight Details ("Window to Elsewhere": airline, aircraft type, route, destination local time)
-                        val routeStr = formatRouteLabel(ac, cfg.locationDisplay)
-                        val metaParts = buildList {
-                            ac.airlineName?.takeIf { it.isNotBlank() }?.let { add(it) }
-                            ac.aircraftType?.takeIf { it.isNotBlank() }?.let { add(it) }
-                            ac.registration?.takeIf { it.isNotBlank() }?.let { add(it) }
-                        }
-                        if (routeStr != null || metaParts.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                if (metaParts.isNotEmpty()) {
-                                    Text(
-                                        text = metaParts.joinToString(" · "),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MutedSlate,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (routeStr != null) {
-                                    val destExtra = if (cfg.showRouteDetail) {
-                                        buildList {
-                                            ac.destDistanceNm?.let { d ->
-                                                add(RadarProjection.formatDistanceFromNm(d, distanceUnit))
-                                            }
-                                            ac.destLocalTime?.takeIf { it.isNotBlank() }?.let { t ->
-                                                add("Local $t")
-                                            }
-                                        }.joinToString(" · ").takeIf { it.isNotBlank() }
-                                    } else null
-
-                                    Text(
-                                        text = if (destExtra != null) "$routeStr  ($destExtra)" else routeStr,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = resolvedPalette.accent,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                            Text(
+                                                text = if (destExtra != null) "$routeStr  ($destExtra)" else routeStr,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = resolvedPalette.accent,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1733,9 +1782,9 @@ private fun RadarQuickAction(
 ) {
     OutlinedButton(
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
+        shape = CircleShape,
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (active) TelemetryCyan.copy(alpha = 0.13f) else DeepSpaceSurface,
+            containerColor = if (active) TelemetryCyan.copy(alpha = 0.13f) else DeepSpaceSurface.copy(alpha = .78f),
             contentColor = if (active) TelemetryCyan else LuminousIce,
         ),
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
@@ -1910,8 +1959,6 @@ private fun DrawScope.drawSkyLabels(
 
 private fun DrawScope.drawConstellationsAndStars(
     skySnapshot: com.example.skylight.util.SkySnapshot,
-    starLabelMagLimit: Double,
-    glyphScale: Float,
     starSizeScale: Float = 1f,
     constellationLineWidth: Float = 1f,
     canvasCenter: Offset,
@@ -1919,7 +1966,6 @@ private fun DrawScope.drawConstellationsAndStars(
     rotationDeg: Float,
     mirrorX: Boolean,
     mirrorY: Boolean,
-    paints: RadarPaints,
     projectedStars: MutableMap<String, Offset>
 ) {
     projectedStars.clear()
@@ -1988,16 +2034,36 @@ private fun DrawScope.drawConstellationsAndStars(
             )
         }
 
-        if (star.magnitude <= starLabelMagLimit) {
-            val placeLeft = pos.x > canvasCenter.x + radarRadius * 0.45f
-            paints.starLabelPaint.textAlign = if (placeLeft) Paint.Align.RIGHT else Paint.Align.LEFT
-            val labelX = if (placeLeft) pos.x - coreRadius - 4.dp.toPx() else pos.x + coreRadius + 4.dp.toPx()
-            drawContext.canvas.nativeCanvas.drawText(
-                star.name,
-                labelX,
-                pos.y + 3.dp.toPx(),
-                paints.starLabelPaint
-            )
+    }
+}
+
+// Stars are drawn beneath traffic, but their names get the last choice of space.
+private fun DrawScope.drawStarNames(
+    sky: com.example.skylight.util.SkySnapshot,
+    limit: Double,
+    positions: Map<String, Offset>,
+    paint: Paint,
+    center: Offset,
+    radius: Float,
+    occupied: MutableList<RectF>
+) {
+    paint.textAlign = Paint.Align.LEFT
+    val margin = 2.dp.toPx()
+    for (star in sky.stars) {
+        if (star.magnitude > limit) continue
+        val pos = positions[star.id] ?: continue
+        val width = paint.measureText(star.name)
+        val baseline = pos.y - (paint.ascent() + paint.descent()) / 2
+        for (side in 0..1) {
+            val x = if (side == 0) pos.x + 6.dp.toPx() else pos.x - 6.dp.toPx() - width
+            val bounds = RectF(x - margin, baseline + paint.ascent() - margin,
+                x + width + margin, baseline + paint.descent() + margin)
+            val dx = abs(bounds.centerX() - center.x) + bounds.width() / 2
+            val dy = abs(bounds.centerY() - center.y) + bounds.height() / 2
+            if (dx * dx + dy * dy > radius * radius || occupied.any { RectF.intersects(it, bounds) }) continue
+            drawContext.canvas.nativeCanvas.drawText(star.name, x, baseline, paint)
+            occupied.add(bounds)
+            break
         }
     }
 }
@@ -2254,8 +2320,8 @@ private fun DrawScope.drawRadarGrid(
             )
             drawContext.canvas.nativeCanvas.drawText(
                 "$fullDisplay ${distanceUnit.label}",
-                center.x + 4.dp.toPx(),
-                center.y - radius + 13.dp.toPx(),
+                center.x + radius * .21f,
+                center.y - radius * .83f,
                 paints.rangePaint
             )
         }

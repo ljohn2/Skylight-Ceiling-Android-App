@@ -11,17 +11,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -48,7 +41,6 @@ import com.example.skylight.ui.screens.ControlPanelScreen
 import com.example.skylight.ui.screens.LiveRadarScreen
 import com.example.skylight.ui.screens.RadioDebugScreen
 import com.example.skylight.ui.theme.DeepSpaceSurface
-import com.example.skylight.ui.theme.GridLineBlue
 import com.example.skylight.ui.theme.MutedSlate
 import com.example.skylight.ui.theme.ObsidianBlack
 import com.example.skylight.ui.theme.SkylightTheme
@@ -129,80 +121,43 @@ fun SkylightControlApp(
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
             if (!hideBottomBar) {
-            NavigationBar(
-                containerColor = DeepSpaceSurface,
-                contentColor = TelemetryCyan,
-                tonalElevation = 0.dp,
-                modifier = Modifier
-                    .border(
-                        1.dp,
-                        GridLineBlue,
-                        RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-                    )
-                    .testTag("app_bottom_nav_bar")
-            ) {
-                NavigationBarItem(
-                    selected = uiState.currentScreen == AppScreen.CONTROL_PANEL,
-                    onClick = { viewModel.navigateTo(AppScreen.CONTROL_PANEL) },
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Control Panel"
+                NavigationBar(containerColor = DeepSpaceSurface, tonalElevation = 0.dp) {
+                    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+                    listOf(AppScreen.HOME, AppScreen.LIVE_RADAR, AppScreen.RADIO_DEBUG, AppScreen.CONTROL_PANEL).forEach { page ->
+                        val (title, tag) = when (page) {
+                            AppScreen.HOME -> "Home" to "home"
+                            AppScreen.LIVE_RADAR -> "Sky" to "live_preview"
+                            AppScreen.RADIO_DEBUG -> "Aircraft" to "radio_debug"
+                            AppScreen.CONTROL_PANEL -> "Settings" to "control"
+                        }
+                        NavigationBarItem(
+                            selected = uiState.currentScreen == page,
+                            onClick = {
+                                if (uiState.currentScreen != page) {
+                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                    viewModel.navigateTo(page)
+                                }
+                            },
+                            icon = { com.example.skylight.ui.screens.NightIcon(page) },
+                            label = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = TelemetryCyan, selectedTextColor = TelemetryCyan,
+                                indicatorColor = TelemetryCyan.copy(alpha = 0.13f),
+                                unselectedIconColor = MutedSlate, unselectedTextColor = MutedSlate
+                            ),
+                            modifier = Modifier.testTag("nav_tab_$tag")
                         )
-                    },
-                    label = { Text("Control", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ObsidianBlack,
-                        selectedTextColor = TelemetryCyan,
-                        indicatorColor = TelemetryCyan,
-                        unselectedIconColor = MutedSlate,
-                        unselectedTextColor = MutedSlate
-                    ),
-                    modifier = Modifier.testTag("nav_tab_control")
-                )
-                NavigationBarItem(
-                    selected = uiState.currentScreen == AppScreen.LIVE_RADAR,
-                    onClick = { viewModel.navigateTo(AppScreen.LIVE_RADAR) },
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Default.LocationOn,
-                            contentDescription = "Live Preview"
-                        )
-                    },
-                    label = { Text("Live Preview", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ObsidianBlack,
-                        selectedTextColor = TelemetryCyan,
-                        indicatorColor = TelemetryCyan,
-                        unselectedIconColor = MutedSlate,
-                        unselectedTextColor = MutedSlate
-                    ),
-                    modifier = Modifier.testTag("nav_tab_live_preview")
-                )
-                NavigationBarItem(
-                    selected = uiState.currentScreen == AppScreen.RADIO_DEBUG,
-                    onClick = { viewModel.navigateTo(AppScreen.RADIO_DEBUG) },
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Default.Info,
-                            contentDescription = "Radio Debug"
-                        )
-                    },
-                    label = { Text("Radio Debug", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ObsidianBlack,
-                        selectedTextColor = TelemetryCyan,
-                        indicatorColor = TelemetryCyan,
-                        unselectedIconColor = MutedSlate,
-                        unselectedTextColor = MutedSlate
-                    ),
-                    modifier = Modifier.testTag("nav_tab_radio_debug")
-                )
-            }
+                    }
+                }
             }
         }
     ) { innerPadding ->
+        androidx.activity.compose.BackHandler(uiState.currentScreen == AppScreen.CONTROL_PANEL) { viewModel.navigateBack() }
         when (uiState.currentScreen) {
+            AppScreen.HOME -> com.example.skylight.ui.screens.NightHome(
+                uiState, viewModel::updateConfig, viewModel::navigateTo,
+                Modifier.fillMaxSize().padding(innerPadding)
+            )
             AppScreen.CONTROL_PANEL -> {
                 ControlPanelScreen(
                     uiState = uiState,
