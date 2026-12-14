@@ -1,16 +1,12 @@
 package com.example.skylight
 
-import android.Manifest
-import android.content.pm.PackageManager
 import android.graphics.Color
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -22,14 +18,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -66,7 +59,6 @@ fun SkylightControlApp(
     viewModel: SkylightViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner, viewModel) {
@@ -80,37 +72,6 @@ fun SkylightControlApp(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    val nearbyPermissionsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { /* Granted or denied handled gracefully for LAN discovery */ }
-
-    LaunchedEffect(Unit) {
-        val permissionsToRequest = buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                if (ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.NEARBY_WIFI_DEVICES
-                    ) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    add(Manifest.permission.NEARBY_WIFI_DEVICES)
-                }
-            }
-            if (Build.VERSION.SDK_INT >= 37) {
-                val localNetworkPerm = "android.permission.ACCESS_LOCAL_NETWORK"
-                if (ContextCompat.checkSelfPermission(
-                        context,
-                        localNetworkPerm
-                    ) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    add(localNetworkPerm)
-                }
-            }
-        }
-        if (permissionsToRequest.isNotEmpty()) {
-            nearbyPermissionsLauncher.launch(permissionsToRequest.toTypedArray())
         }
     }
 
@@ -151,12 +112,18 @@ fun SkylightControlApp(
             }
         }
     ) { innerPadding ->
-        androidx.activity.compose.BackHandler(uiState.currentScreen == AppScreen.CONTROL_PANEL) { viewModel.navigateBack() }
+        BackHandler(enabled = uiState.currentScreen != AppScreen.CONTROL_PANEL) {
+            if (uiState.currentScreen == AppScreen.LIVE_RADAR && uiState.isRadarFullScreen) {
+                viewModel.setRadarFullScreen(false)
+            } else {
+                viewModel.navigateBack()
+            }
+        }
         when (uiState.currentScreen) {
             AppScreen.CONTROL_PANEL -> {
                 ControlPanelScreen(
                     uiState = uiState,
-                    onSetPiUrl = viewModel::setPiUrl,
+                    onConnectPi = viewModel::connectToPi,
                     onSyncWithPi = viewModel::syncWithPi,
                     onAddSavedUrl = viewModel::addSavedUrl,
                     onRemoveSavedUrl = viewModel::removeSavedUrl,
@@ -208,6 +175,7 @@ fun SkylightControlApp(
                     onSetWebFeedUrl = viewModel::setWebFeedUrl,
                     onFetchWebFeed = viewModel::fetchWebFeed,
                     onToggleWebFeedAutoRefresh = viewModel::toggleWebFeedAutoRefresh,
+                    onViewOnSky = viewModel::inspectAircraftOnSky,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)

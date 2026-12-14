@@ -157,7 +157,7 @@ private val CONTROL_SECTIONS = listOf(
 @Composable
 fun ControlPanelScreen(
     uiState: SkylightControlUiState,
-    onSetPiUrl: (String) -> Unit,
+    onConnectPi: (String) -> Unit,
     onSyncWithPi: () -> Unit,
     onUpdateConfig: ((SkylightConfig) -> SkylightConfig) -> Unit,
     onSwitchSource: (DataSourceType) -> Unit,
@@ -194,10 +194,11 @@ fun ControlPanelScreen(
     }
     var confirmReset by rememberSaveable { mutableStateOf(false) }
     if (confirmReset) {
+        val targetHost = PiControlClient.extractHost(uiState.piUrl)
         AlertDialog(
             onDismissRequest = { confirmReset = false },
             title = { Text("Restore default settings?") },
-            text = { Text("This resets the projector settings on your Pi. Scenes saved on this phone stay here.") },
+            text = { Text("This resets the projector settings on $targetHost. Scenes saved on this phone stay here.") },
             confirmButton = { TextButton(onClick = {
                 confirmReset = false
                 onResetConfig()
@@ -209,6 +210,15 @@ fun ControlPanelScreen(
     var connectionExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var locationExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var sourceExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var lastCommittedPiUrl by rememberSaveable { mutableStateOf(uiState.piUrl) }
+    var piUrlDraft by rememberSaveable { mutableStateOf(uiState.piUrl) }
+
+    LaunchedEffect(uiState.piUrl) {
+        if (uiState.piUrl != lastCommittedPiUrl) {
+            lastCommittedPiUrl = uiState.piUrl
+            piUrlDraft = uiState.piUrl
+        }
+    }
 
 
     var locationInput by remember { mutableStateOf("") }
@@ -301,6 +311,68 @@ fun ControlPanelScreen(
                 onShowFeedback(errMsg)
             }
         )
+    }
+
+    val startPiDiscovery: () -> Unit = {
+        activeDiscoveryCancel?.invoke()
+        discoveredPis = emptyList()
+        isScanningPi = true
+        activeDiscoveryCancel = PiDiscoveryHelper.startDiscovery(
+            context = context.applicationContext,
+            onServiceFound = { service ->
+                discoveredPis = (discoveredPis + service)
+                    .distinctBy { it.url }
+                    .sortedByDescending { it.isSkylightMatch }
+            },
+            onFinished = { foundCount, err ->
+                activeDiscoveryCancel = null
+                isScanningPi = false
+                if (err != null) {
+                    onShowFeedback(err)
+                } else if (foundCount == 0) {
+                    onShowFeedback("No Skylight Pi found on Wi-Fi. Check power or enter IP manually.")
+                } else {
+                    onShowFeedback("Found $foundCount device${if (foundCount == 1) "" else "s"} on Wi-Fi")
+                }
+            }
+        )
+    }
+
+    val nearbyPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        // Run discovery either way: mDNS uses nearby Wi-Fi permission, while
+        // direct skylight.local and subnet probes work without it.
+        startPiDiscovery()
+    }
+
+    val requestScanWifi: () -> Unit = {
+        val missingPermissions = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.NEARBY_WIFI_DEVICES
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(Manifest.permission.NEARBY_WIFI_DEVICES)
+                }
+            }
+            if (Build.VERSION.SDK_INT >= 37) {
+                val localNetworkPerm = "android.permission.ACCESS_LOCAL_NETWORK"
+                if (ContextCompat.checkSelfPermission(
+                        context,
+                        localNetworkPerm
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(localNetworkPerm)
+                }
+            }
+        }
+        if (missingPermissions.isNotEmpty()) {
+            nearbyPermissionsLauncher.launch(missingPermissions.toTypedArray())
+        } else {
+            startPiDiscovery()
+        }
     }
 
     val locationPermissionsLauncher = rememberLauncherForActivityResult(
@@ -411,18 +483,33 @@ fun ControlPanelScreen(
                         expanded = connectionExpanded ?: !uiState.piConnected,
                         onExpandedChange = { connectionExpanded = it },
                     ) {
+                        if (!uiState.piConnected && !uiState.hasEverConnected) {
+                            Text(
+                                text = "Make sure your phone and Raspberry Pi are on the same Wi-Fi network.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MutedSlate
+                            )
+                        }
+
+                        val draftDiffers = piUrlDraft.trim().removeSuffix("/") != uiState.piUrl.trim().removeSuffix("/")
+                        val connectButtonLabel = when {
+                            draftDiffers || (!uiState.piConnected && !uiState.hasEverConnected) -> "Connect"
+                            !uiState.piConnected -> "Reconnect"
+                            else -> stringResource(R.string.btn_connect_pi)
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             UrlPickerTextField(
-                                value = uiState.piUrl,
-                                onValueChange = onSetPiUrl,
+                                value = piUrlDraft,
+                                onValueChange = { piUrlDraft = it },
                                 presets = piUrlPresets,
                                 onSelectPreset = { preset ->
-                                    onSetPiUrl(preset.url)
-                                    onSyncWithPi()
+                                    piUrlDraft = preset.url
+                                    onConnectPi(preset.url)
                                 },
                                 label = stringResource(R.string.label_pi_host),
                                 placeholder = PiControlClient.DEFAULT_PI_URL,
@@ -430,12 +517,13 @@ fun ControlPanelScreen(
                                 pickerTestTag = "pi_url_picker_button",
                                 addCustomLabel = stringResource(R.string.btn_add_saved_url),
                                 onAddCustom = {
+                                    val candidate = piUrlDraft.trim()
                                     customUrlInput = if (
-                                        uiState.piUrl.isNotBlank() &&
-                                        uiState.piUrl !in uiState.savedUrls &&
-                                        !PiControlClient.isExcludedUrl(uiState.piUrl)
+                                        candidate.isNotBlank() &&
+                                        candidate !in uiState.savedUrls &&
+                                        !PiControlClient.isExcludedUrl(candidate)
                                     ) {
-                                        uiState.piUrl
+                                        candidate
                                     } else {
                                         "http://"
                                     }
@@ -445,7 +533,13 @@ fun ControlPanelScreen(
                             )
 
                             Button(
-                                onClick = onSyncWithPi,
+                                onClick = {
+                                    if (draftDiffers) {
+                                        onConnectPi(piUrlDraft)
+                                    } else {
+                                        onSyncWithPi()
+                                    }
+                                },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = TelemetryCyan,
                                     contentColor = ObsidianBlack
@@ -462,7 +556,7 @@ fun ControlPanelScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = stringResource(R.string.btn_connect_pi),
+                                    text = connectButtonLabel,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1
                                 )
@@ -484,7 +578,7 @@ fun ControlPanelScreen(
                                     color = MutedSlate
                                 )
 
-                                val currentTrimmed = PiControlClient.validatedAddress(uiState.piUrl).orEmpty()
+                                val currentTrimmed = PiControlClient.validatedAddress(piUrlDraft).orEmpty()
                                 if (currentTrimmed.isNotBlank() &&
                                     currentTrimmed !in uiState.savedUrls &&
                                     !PiControlClient.isExcludedUrl(currentTrimmed)
@@ -515,8 +609,8 @@ fun ControlPanelScreen(
                                         FilterChip(
                                             selected = isSelectedUrl,
                                             onClick = {
-                                                onSetPiUrl(savedUrl)
-                                                onSyncWithPi()
+                                                piUrlDraft = savedUrl
+                                                onConnectPi(savedUrl)
                                             },
                                             label = {
                                                 Text(
@@ -557,12 +651,13 @@ fun ControlPanelScreen(
 
                                 AssistChip(
                                     onClick = {
+                                        val candidate = piUrlDraft.trim()
                                         customUrlInput = if (
-                                            uiState.piUrl.isNotBlank() &&
-                                            uiState.piUrl !in uiState.savedUrls &&
-                                            !PiControlClient.isExcludedUrl(uiState.piUrl)
+                                            candidate.isNotBlank() &&
+                                            candidate !in uiState.savedUrls &&
+                                            !PiControlClient.isExcludedUrl(candidate)
                                         ) {
-                                            uiState.piUrl
+                                            candidate
                                         } else {
                                             "http://"
                                         }
@@ -599,28 +694,7 @@ fun ControlPanelScreen(
                                             activeDiscoveryCancel = null
                                             isScanningPi = false
                                         } else {
-                                            activeDiscoveryCancel?.invoke()
-                                            discoveredPis = emptyList()
-                                            isScanningPi = true
-                                            activeDiscoveryCancel = PiDiscoveryHelper.startDiscovery(
-                                                context = context.applicationContext,
-                                                onServiceFound = { service ->
-                                                    discoveredPis = (discoveredPis + service)
-                                                        .distinctBy { it.url }
-                                                        .sortedByDescending { it.isSkylightMatch }
-                                                },
-                                                onFinished = { foundCount, err ->
-                                                    activeDiscoveryCancel = null
-                                                    isScanningPi = false
-                                                    if (err != null) {
-                                                        onShowFeedback(err)
-                                                    } else if (foundCount == 0) {
-                                                        onShowFeedback("No Skylight Pi found on Wi-Fi. Check power or enter IP manually.")
-                                                    } else {
-                                                        onShowFeedback("Found $foundCount device${if (foundCount == 1) "" else "s"} on Wi-Fi")
-                                                    }
-                                                }
-                                            )
+                                            requestScanWifi()
                                         }
                                     },
                                     label = {
@@ -667,8 +741,8 @@ fun ControlPanelScreen(
                                             AssistChip(
                                                 onClick = {
                                                     onAddSavedUrl(svc.url)
-                                                    onSetPiUrl(svc.url)
-                                                    onSyncWithPi()
+                                                    piUrlDraft = svc.url
+                                                    onConnectPi(svc.url)
                                                 },
                                                 label = {
                                                     val tag = if (svc.isSkylightMatch) "Skylight · " else ""
@@ -2066,6 +2140,7 @@ fun ControlPanelScreen(
 
                         OutlinedButton(
                             onClick = { confirmReset = true },
+                            enabled = uiState.piConnected,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
@@ -2074,6 +2149,13 @@ fun ControlPanelScreen(
                             Icon(Icons.Default.Refresh, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.btn_reset_config))
+                        }
+                        if (!uiState.piConnected) {
+                            Text(
+                                text = "Connect to your Pi to reset its projector settings.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MutedSlate
+                            )
                         }
                     }
                 }
@@ -2177,8 +2259,8 @@ fun ControlPanelScreen(
                     onClick = {
                         if (address != null && canSave) {
                             onAddSavedUrl(address)
-                            onSetPiUrl(address)
-                            onSyncWithPi()
+                            piUrlDraft = address
+                            onConnectPi(address)
                             showAddUrlDialog = false
                         }
                     },

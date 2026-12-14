@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -49,9 +50,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
@@ -60,6 +64,8 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -124,6 +130,7 @@ fun RadioDebugScreen(
     onSetWebFeedUrl: (String) -> Unit,
     onFetchWebFeed: () -> Unit,
     onToggleWebFeedAutoRefresh: (Boolean?) -> Unit,
+    onViewOnSky: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler { onNavigateBack() }
@@ -132,6 +139,7 @@ fun RadioDebugScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var onlyWithPosition by remember { mutableStateOf(false) }
+    var inspectedHex by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
     val isRadioDump = uiState.debugMode == DebugSourceMode.RADIO_DUMP
@@ -734,6 +742,7 @@ fun RadioDebugScreen(
                         ) { _, ac ->
                             RadioAircraftCard(
                                 ac = ac,
+                                onClick = { inspectedHex = ac.hex },
                                 modifier = Modifier.padding(bottom = 10.dp)
                             )
                         }
@@ -903,6 +912,256 @@ fun RadioDebugScreen(
             }
         }
     }
+
+    val inspectedAircraft = remember(inspectedHex, snapshot) {
+        val target = inspectedHex ?: return@remember null
+        snapshot?.aircraft?.firstOrNull { it.hex.equals(target, ignoreCase = true) }
+    }
+    if (inspectedAircraft != null) {
+        AircraftDetailSheet(
+            ac = inspectedAircraft,
+            onDismiss = { inspectedHex = null },
+            onViewOnSky = {
+                val hex = inspectedAircraft.hex
+                inspectedHex = null
+                onViewOnSky(hex)
+            },
+            onCopyCallsign = {
+                val label = inspectedAircraft.displayCallsign
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("Aircraft", label))
+                Toast.makeText(context, "Copied $label", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun AircraftDetailSheet(
+    ac: RadioAircraft,
+    onDismiss: () -> Unit,
+    onViewOnSky: () -> Unit,
+    onCopyCallsign: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = DeepSpaceSurface,
+        contentColor = LuminousIce
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, bottom = 28.dp)
+                .testTag("aircraft_detail_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = ac.displayCallsign,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = if (ac.isEmergency) EmergencyCoral else LuminousIce
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = ElevatedCockpitSurface,
+                            modifier = Modifier.border(0.5.dp, GridLineBlue, RoundedCornerShape(4.dp))
+                        ) {
+                            Text(
+                                text = ac.hex.uppercase(),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = TelemetryCyan,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    val subtitleParts = listOfNotNull(
+                        ac.airlineName?.takeIf { it.isNotBlank() },
+                        ac.aircraftType?.takeIf { it.isNotBlank() },
+                        ac.registration?.takeIf { it.isNotBlank() }
+                    )
+                    if (subtitleParts.isNotEmpty()) {
+                        Text(
+                            text = subtitleParts.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedSlate
+                        )
+                    }
+                }
+                TextButton(onClick = onDismiss) { Text("Done") }
+            }
+
+            if (!ac.originCode.isNullOrBlank() || !ac.destCode.isNullOrBlank()) {
+                val route = listOfNotNull(
+                    ac.originCode?.takeIf { it.isNotBlank() },
+                    ac.destCode?.takeIf { it.isNotBlank() }
+                ).joinToString(" → ")
+                val routeMeta = listOfNotNull(
+                    ac.destName?.takeIf { it.isNotBlank() },
+                    ac.destDistanceNm?.let { "${it.toInt()} nm" },
+                    ac.destLocalTime?.takeIf { it.isNotBlank() }
+                ).joinToString(" · ")
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = ElevatedCockpitSurface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = route,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = TelemetryCyan
+                        )
+                        if (routeMeta.isNotBlank()) {
+                            Text(
+                                text = routeMeta,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MutedSlate
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = GridLineBlue.copy(alpha = 0.6f))
+
+            val alt = ac.altBaro ?: ac.altGeom
+            val altText = when {
+                ac.isOnGround -> "On ground"
+                alt != null -> {
+                    val rate = ac.baroRateFpm?.let {
+                        val sign = if (it >= 0) "+" else ""
+                        " ($sign$it fpm)"
+                    }.orEmpty()
+                    "$alt ft$rate"
+                }
+                else -> "—"
+            }
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AircraftDetailStat("Altitude", altText, AltitudeSkyBlue)
+                AircraftDetailStat("Speed", ac.groundSpeedKt?.let { "${it.toInt()} kt" } ?: "—", AltitudeTeal)
+                AircraftDetailStat("Track", ac.trackDeg?.let { "${it.toInt()}°" } ?: "—", LuminousIce)
+                AircraftDetailStat(
+                    "Squawk",
+                    ac.squawk ?: "—",
+                    if (ac.isEmergency) EmergencyCoral else LuminousIce
+                )
+                AircraftDetailStat(
+                    "Signal",
+                    ac.rssiDb?.let { String.format(Locale.US, "%.1f dB", it) } ?: "—",
+                    MutedSlate
+                )
+                AircraftDetailStat(
+                    "Last seen",
+                    "${String.format(Locale.US, "%.1fs", ac.seenSec ?: 0.0)} (${ac.messages ?: 0} msgs)",
+                    MutedSlate
+                )
+            }
+
+            if (ac.hasPosition) {
+                Text(
+                    text = String.format(Locale.US, "Position: %.4f, %.4f (NIC %d)", ac.lat, ac.lon, ac.nic ?: 0),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    color = MutedSlate
+                )
+            } else {
+                Text(
+                    text = "No GPS position reported for this aircraft yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedSlate
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onViewOnSky,
+                    enabled = ac.hasPosition,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TelemetryCyan,
+                        contentColor = ObsidianBlack
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("aircraft_detail_view_sky")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LocationOn,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("View on Sky", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+
+                OutlinedButton(
+                    onClick = onCopyCallsign,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("aircraft_detail_copy_callsign")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = TelemetryCyan
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Copy callsign", color = LuminousIce, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AircraftDetailStat(
+    label: String,
+    value: String,
+    valueColor: Color
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MutedSlate
+        )
+        Text(
+            text = value,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = valueColor
+        )
+    }
 }
 
 @Composable
@@ -945,9 +1204,11 @@ private fun RadioStatPill(
 @Composable
 private fun RadioAircraftCard(
     ac: RadioAircraft,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(
+        onClick = onClick,
         colors = CardDefaults.cardColors(
             containerColor = if (ac.isEmergency) EmergencyCoral.copy(alpha = 0.15f)
             else DeepSpaceSurface

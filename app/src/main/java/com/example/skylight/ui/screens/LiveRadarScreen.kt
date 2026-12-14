@@ -1119,6 +1119,23 @@ fun LiveRadarScreen(
                             TextButton(onClick = { showDisplayTray = false }) { Text("Done") }
                         }
 
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = ElevatedCockpitSurface,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (uiState.piConnected) {
+                                    "Changes here update both your ceiling projector and this preview. Zoom, pause and full screen stay on your phone."
+                                } else {
+                                    "Pi offline. Changes here update this phone preview only."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (uiState.piConnected) TelemetryCyan else MutedSlate,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+
                         uiState.feedbackMessage?.let { message ->
                             Text(message, color = LuminousIce, style = MaterialTheme.typography.bodyMedium)
                         }
@@ -1147,7 +1164,7 @@ fun LiveRadarScreen(
                                     color = LuminousIce
                                 )
                                 Text(
-                                    text = "Applies to the preview and projector",
+                                    text = "Scales aircraft markers on the radar",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedSlate
                                 )
@@ -1198,12 +1215,12 @@ fun LiveRadarScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Aircraft Label Size",
+                                        text = "Aircraft label size",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = LuminousIce
                                     )
                                     Text(
-                                        text = "Scales flight title labels on Live Preview and Pi",
+                                        text = "Scales callsigns and flight titles",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MutedSlate
                                     )
@@ -1237,12 +1254,12 @@ fun LiveRadarScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Aircraft Detail Size",
+                                        text = "Aircraft detail size",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = LuminousIce
                                     )
                                     Text(
-                                        text = "Scales altitude, speed, and route text",
+                                        text = "Scales altitude, speed and route text",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MutedSlate
                                     )

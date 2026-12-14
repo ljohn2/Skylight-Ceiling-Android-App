@@ -55,6 +55,7 @@ data class SkylightControlUiState(
     val piUrl: String = DEFAULT_SKYLIGHT_URL,
     val savedUrls: List<String> = DEFAULT_SAVED_URLS,
     val piConnected: Boolean = false,
+    val hasEverConnected: Boolean = false,
     val isSyncing: Boolean = false,
     val status: PiSourceStatus = PiSourceStatus(),
     val config: SkylightConfig = SkylightConfig(),
@@ -104,6 +105,7 @@ class SkylightViewModel(
     private var feedbackJob: Job? = null
     private var configRevision: Long = 0L
     private var isAppInForeground: Boolean = true
+    private var pendingSkyInspectHex: String? = null
 
     private val patchConfigMutex = Mutex()
     private val radioFetchMutex = Mutex()
@@ -124,6 +126,8 @@ class SkylightViewModel(
             DEFAULT_SKYLIGHT_URL
         }
     }
+
+    private val initialHasEverConnected: Boolean = prefs.getBoolean("has_ever_connected", false)
 
     private val initialConfig: SkylightConfig = loadCachedConfig()
     private val initialCapabilities: ServerCapabilities = loadCachedCapabilities()
@@ -249,6 +253,7 @@ class SkylightViewModel(
         SkylightControlUiState(
             piUrl = initialPiUrl,
             savedUrls = loadSavedUrls(),
+            hasEverConnected = initialHasEverConnected,
             config = initialConfig,
             serverCapabilities = initialCapabilities,
             radioUrl = initialRadioUrl,
@@ -310,8 +315,13 @@ class SkylightViewModel(
                             }
                         }
                     } else {
-                        _uiState.update {
-                            it.copy(piConnected = false, piConnectionMessage = "Connection lost. Check the Pi address and Wi-Fi.")
+                        _uiState.update { state ->
+                            val msg = if (state.piConnected || state.hasEverConnected) {
+                                "Connection lost. Retrying automatically…"
+                            } else {
+                                "Couldn't find your Skylight Pi. Check that your phone and Pi are on the same Wi-Fi."
+                            }
+                            state.copy(piConnected = false, piConnectionMessage = msg)
                         }
                     }
                 } finally {
@@ -407,39 +417,48 @@ class SkylightViewModel(
         persistSavedUrls(updated)
     }
 
-    fun setPiUrl(url: String) {
-        val clean = url.trim()
+    fun connectToPi(rawUrl: String) {
+        val validated = PiControlClient.validatedAddress(rawUrl)
+        if (validated == null) {
+            val msg = "Check the address and port (for example, http://skylight.local:3000)."
+            _uiState.update { it.copy(piConnectionMessage = msg) }
+            setFeedbackMessage("Check the address and port.")
+            return
+        }
+        if (PiControlClient.isExcludedUrl(validated)) {
+            _uiState.update { it.copy(piConnectionMessage = "That address can't be used for a Skylight Pi.") }
+            return
+        }
         val prevUrl = _uiState.value.piUrl
-        val urlChanged = !client.normalizeBaseUrl(clean).equals(client.normalizeBaseUrl(prevUrl), ignoreCase = true)
+        val urlChanged = !client.normalizeBaseUrl(validated).equals(client.normalizeBaseUrl(prevUrl), ignoreCase = true)
         if (urlChanged) {
             configRevision++
             patchConfigJob?.cancel()
-        }
-        val derivedRadio = resolvePhoneRadioUrl(_uiState.value.config.radioUrl, clean)
-        _uiState.update {
-            it.copy(
-                piUrl = clean,
-                piConnected = !urlChanged && it.piConnected,
-                radioUrl = derivedRadio,
-                serverCapabilities = if (urlChanged) ServerCapabilities() else it.serverCapabilities,
-                piConnectionMessage = null
-            )
-        }
-        if (PiControlClient.validatedAddress(clean) != null && !PiControlClient.isExcludedUrl(clean)) {
-            try {
-                prefs.edit {
-                    putString("pi_url", clean)
-                    putString("radio_url", derivedRadio)
-                }
-            } catch (_: Exception) {
+            val derivedRadio = resolvePhoneRadioUrl(_uiState.value.config.radioUrl, validated)
+            _uiState.update {
+                it.copy(
+                    piUrl = validated,
+                    piConnected = false,
+                    radioUrl = derivedRadio,
+                    serverCapabilities = ServerCapabilities(),
+                    piConnectionMessage = null
+                )
             }
         }
+        syncWithPi()
+    }
+
+    fun setPiUrl(url: String) {
+        connectToPi(url)
     }
 
     fun syncWithPi() {
         val url = _uiState.value.piUrl
         if (PiControlClient.validatedAddress(url) == null) {
-            setFeedbackMessage("Enter the Pi host or IP address, including the port if needed.")
+            _uiState.update {
+                it.copy(piConnectionMessage = "Check the address and port (for example, http://skylight.local:3000).")
+            }
+            setFeedbackMessage("Check the address and port.")
             return
         }
         if (syncPiJob?.isActive == true && activeSyncUrl == url) return
@@ -463,9 +482,19 @@ class SkylightViewModel(
                     persistConfig(remoteCfg)
                     persistCapabilities(remoteCaps)
                     persistRadioUrl(resolvedRadio)
+                    try {
+                        prefs.edit {
+                            if (!PiControlClient.isExcludedUrl(url)) {
+                                putString("pi_url", url)
+                            }
+                            putBoolean("has_ever_connected", true)
+                        }
+                    } catch (_: Exception) {
+                    }
                     _uiState.update {
                         it.copy(
                             piConnected = true,
+                            hasEverConnected = true,
                             isSyncing = false,
                             config = remoteCfg,
                             serverCapabilities = remoteCaps,
@@ -476,11 +505,16 @@ class SkylightViewModel(
                         )
                     }
                 } else {
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { state ->
+                        val msg = if (state.hasEverConnected) {
+                            "Couldn't reach your Pi. Check power and Wi-Fi, then tap Reconnect."
+                        } else {
+                            "Couldn't find your Skylight Pi. Check that your phone and Pi are on the same Wi-Fi, then tap Connect."
+                        }
+                        state.copy(
                             piConnected = false,
                             isSyncing = false,
-                            piConnectionMessage = "Couldn't reach your Pi. Check the address and Wi-Fi, then tap Sync."
+                            piConnectionMessage = msg
                         )
                     }
                 }
@@ -562,6 +596,10 @@ class SkylightViewModel(
             try {
                 if (rev != configRevision) return@launch
                 val currentState = _uiState.value
+                if (!currentState.piConnected) {
+                    setFeedbackMessage("Pi offline. Changes are local only.")
+                    return@launch
+                }
                 val latestUrl = currentState.piUrl
                 val latestCfg = currentState.config
                 val latestCaps = currentState.serverCapabilities
@@ -603,7 +641,21 @@ class SkylightViewModel(
     }
 
     fun switchDataSource(source: DataSourceType) {
-        val url = _uiState.value.piUrl
+        val initial = _uiState.value
+        val url = initial.piUrl
+        if (!initial.piConnected) {
+            clearTrails()
+            _uiState.update { state ->
+                state.copy(
+                    status = state.status.copy(source = source),
+                    radarError = null,
+                    aircraftTrails = emptyMap()
+                )
+            }
+            if (initial.currentScreen == AppScreen.LIVE_RADAR) fetchLiveRadarFeed()
+            setFeedbackMessage("Preview only: ${source.label}")
+            return
+        }
         viewModelScope.launch {
             if (!sourceMutex.tryLock()) return@launch
             try {
@@ -787,12 +839,17 @@ class SkylightViewModel(
     }
 
     fun resetConfig() {
+        val current = _uiState.value
+        if (!current.piConnected) {
+            setFeedbackMessage("Connect to your Pi before restoring default settings.")
+            return
+        }
         viewModelScope.launch {
-            val url = _uiState.value.piUrl
+            val url = current.piUrl
             val revision = ++configRevision
             patchConfigJob?.cancel()
             val remoteReset = client.resetConfigWithCapabilities(url)
-            if (revision != configRevision || url != _uiState.value.piUrl) return@launch
+            if (revision != configRevision || url != _uiState.value.piUrl || !_uiState.value.piConnected) return@launch
             if (remoteReset == null) {
                 setFeedbackMessage("Could not reset the Pi. Check the connection and try again.")
                 return@launch
@@ -872,7 +929,25 @@ class SkylightViewModel(
         }
     }
 
+    fun inspectAircraftOnSky(hex: String) {
+        val current = _uiState.value
+        val activeDebugSnap = if (current.debugMode == DebugSourceMode.RADIO_DUMP) {
+            current.radioSnapshot
+        } else {
+            current.webFeedSnapshot
+        }
+        pendingSkyInspectHex = hex
+        _uiState.update { state ->
+            state.copy(
+                selectedAircraftHex = hex,
+                radarSnapshot = state.radarSnapshot ?: activeDebugSnap
+            )
+        }
+        navigateTo(AppScreen.LIVE_RADAR)
+    }
+
     fun navigateBack() {
+        pendingSkyInspectHex = null
         liveRadarJob?.cancel()
         clearTrails()
         stopDebugAutoRefresh(releaseRawJson = true)
@@ -1217,6 +1292,14 @@ class SkylightViewModel(
                             aircraftTrails = trails,
                             radarError = null
                         )
+                    }
+                    val requestedHex = pendingSkyInspectHex
+                    if (requestedHex != null) {
+                        pendingSkyInspectHex = null
+                        val found = res.snapshot.aircraft.any { it.hex.equals(requestedHex, ignoreCase = true) }
+                        if (!found) {
+                            setFeedbackMessage("This aircraft isn't visible on your current Sky feed. Switch feeds in Display settings if needed.")
+                        }
                     }
                 }
                 is RadioFetchResult.Error -> {
